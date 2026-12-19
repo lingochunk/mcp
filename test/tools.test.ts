@@ -11,7 +11,9 @@ import {
   CREDIT_CITATION_HIT,
   CREDIT_CITATION_TRANSCRIPT,
   CREDIT_POINTER,
+  TOOL_ANNOTATIONS,
   registerTools,
+  uploadKey,
 } from "../src/tools.js";
 import { GUIDES } from "../src/generated/guides.js";
 
@@ -21,6 +23,7 @@ interface Registered {
   handler: Handler;
   schema: z.ZodRawShape;
   description: string;
+  annotations: Record<string, unknown> | undefined;
 }
 
 /** A stand-in server that captures each tool's schema, description and
@@ -31,13 +34,18 @@ function fakeServer(): { server: McpServer; tools: Map<string, Registered> } {
   const server = {
     registerTool(
       name: string,
-      config: { inputSchema: z.ZodRawShape; description?: string },
+      config: {
+        inputSchema: z.ZodRawShape;
+        description?: string;
+        annotations?: Record<string, unknown>;
+      },
       handler: Handler,
     ): void {
       tools.set(name, {
         handler,
         schema: config.inputSchema,
         description: config.description ?? "",
+        annotations: config.annotations,
       });
     },
   } as unknown as McpServer;
@@ -126,7 +134,7 @@ function textOf(result: CallToolResult): string {
 }
 
 describe("tool registration", () => {
-  it("registers all forty-seven tools", () => {
+  it("registers all forty-six tools", () => {
     expect([...tools.keys()].sort()).toEqual(
       [
         "add_card",
@@ -142,42 +150,65 @@ describe("tool registration", () => {
         "get_audio_clip",
         "get_audio_url",
         "get_authoring_guide",
-        "get_guided_path",
+        "get_lesson",
         "get_lesson_path",
         "get_lesson_path_translation_source",
-        "get_lesson_writer_brief",
-        "get_guided_translation_source",
-        "get_guided_writer_brief",
-        "get_lesson",
         "get_lesson_translation_source",
+        "get_lesson_view_url",
+        "get_lesson_writer_brief",
+        "get_study_stats",
+        "get_submission_status",
         "get_transcript",
         "get_translation_source",
         "get_vocabulary",
         "list_annotations",
+        "list_collections",
         "list_courses",
         "list_decks",
         "list_languages",
         "list_lessons",
         "list_library",
         "lookup_word",
-        "plan_guided_path",
         "plan_lesson_path",
+        "put_language_translations",
         "put_lesson_path_translation",
         "put_lesson_section_translation",
-        "put_guided_plan_translation",
-        "put_guided_section_translation",
-        "put_language_translations",
         "put_lesson_translation",
+        "resolve_audio",
         "save_lesson",
         "search_examples",
-        "submit_guided_lesson",
         "submit_lesson_section",
         "update_annotation",
         "update_lesson",
+        "upload_episode",
         "validate_lesson",
         "whats_possible",
       ].sort(),
     );
+  });
+
+  it("gives every tool an explicit annotation entry", () => {
+    const missing = [...tools.keys()].filter((name) => !(name in TOOL_ANNOTATIONS));
+    expect(missing).toEqual([]);
+    const stale = Object.keys(TOOL_ANNOTATIONS).filter((name) => !tools.has(name));
+    expect(stale).toEqual([]);
+  });
+
+  it("marks reads read-only and deletes destructive, with every hint explicit", () => {
+    for (const [name, tool] of tools) {
+      const a = tool.annotations ?? {};
+      for (const hint of ["readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"]) {
+        expect(typeof a[hint], `${name}.${hint}`).toBe("boolean");
+      }
+      if (name.startsWith("delete_") || name.startsWith("update_")) {
+        expect(a.destructiveHint, name).toBe(true);
+      }
+      if (/^(get|list|lookup|search)_/.test(name) && name !== "get_audio_clip") {
+        expect(a.readOnlyHint, name).toBe(true);
+      }
+    }
+    expect(tools.get("save_lesson")!.annotations!.openWorldHint).toBe(true);
+    expect(tools.get("add_card")!.annotations!.readOnlyHint).toBe(false);
   });
 
   // The folded put_guided_translation was split into the per-endpoint plan and
@@ -199,10 +230,10 @@ describe("tool registration", () => {
 });
 
 // The guided page was retired in 0.14.0 and the path tools took lesson-path
-// names. The old names stay registered as deprecated aliases so installed
-// skills keep working; these guards are the 0.12.0 pattern, one level up.
+// names; the old guided_* names were deprecated aliases until 0.15.0, which
+// removed them.
 describe("renamed lesson-path tools", () => {
-  const RENAMES: [deprecated: string, current: string][] = [
+  const RENAMES: [retired: string, current: string][] = [
     ["plan_guided_path", "plan_lesson_path"],
     ["get_guided_path", "get_lesson_path"],
     ["get_guided_writer_brief", "get_lesson_writer_brief"],
@@ -212,39 +243,18 @@ describe("renamed lesson-path tools", () => {
     ["put_guided_section_translation", "put_lesson_section_translation"],
   ];
 
-  it("registers both names for every rename", () => {
-    for (const [deprecated, current] of RENAMES) {
-      expect(tools.has(deprecated), `${deprecated} missing`).toBe(true);
+  it("registers only the current name of every rename", () => {
+    for (const [retired, current] of RENAMES) {
+      expect(tools.has(retired), `${retired} still registered`).toBe(false);
       expect(tools.has(current), `${current} missing`).toBe(true);
     }
   });
 
-  it("each alias declares its deprecation and points at the new name", () => {
-    for (const [deprecated, current] of RENAMES) {
-      const description = tools.get(deprecated)!.description;
-      expect(description.startsWith(`Deprecated alias of ${current};`)).toBe(
-        true,
-      );
-      expect(description).toContain("will be removed in a future release");
-    }
-  });
-
-  it("each alias shares the new tool's schema, so the pair cannot drift", () => {
-    for (const [deprecated, current] of RENAMES) {
-      expect(Object.keys(tools.get(deprecated)!.schema).sort()).toEqual(
-        Object.keys(tools.get(current)!.schema).sort(),
-      );
-    }
-  });
-
-  // Guard (the 0.12.0 pattern): a NON-deprecated description that still names
-  // an old tool sends the agent at a name that is on its way out. Aliases are
-  // exempt - naming themselves is the whole point of the deprecation notice.
-  it("no live description points at a deprecated tool name", () => {
-    const deprecated = new Set(RENAMES.map(([old]) => old));
+  // Guard (the 0.12.0 pattern): a description that still names an old tool
+  // sends the agent at a name the server no longer registers.
+  it("no description points at a retired tool name", () => {
     const offenders: string[] = [];
     for (const [name, tool] of tools.entries()) {
-      if (deprecated.has(name)) continue;
       for (const [old] of RENAMES) {
         // No old name is a substring of another old name, nor of any new one,
         // so a plain includes() is an exact check.
@@ -2234,35 +2244,6 @@ describe("lesson writer tools", () => {
     expect(textOf(result)).toContain("does not exist");
   });
 
-  // The deprecated aliases share the handler instance, so this proves the pair
-  // cannot diverge in behaviour, not merely in description.
-  it("the deprecated aliases reach the same endpoints as the new names", async () => {
-    mockFetch(jsonResponse({ status: "ready" }));
-    await call("get_guided_path", { submission_id: "abc/1" });
-    expect(lastUrl).toBe("https://api.test/api/v1/submissions/abc%2F1/guided");
-
-    mockFetch(jsonResponse({ section_index: 1 }));
-    await call("get_guided_writer_brief", {
-      submission_id: "abc/1",
-      pack: "dialogue",
-    });
-    expect(lastUrl).toBe(
-      "https://api.test/api/v1/submissions/abc%2F1/guided/brief?pack=dialogue",
-    );
-
-    const document = { format: "lesson.v1", blocks: [] };
-    mockFetch(jsonResponse({ lesson_id: "l9" }, 201));
-    await call("submit_guided_lesson", {
-      submission_id: "abc/1",
-      section_index: 3,
-      document,
-    });
-    expect(lastUrl).toBe(
-      "https://api.test/api/v1/submissions/abc%2F1/guided/sections/3/lesson",
-    );
-    expect(JSON.parse(String(lastInit.body))).toEqual({ document });
-  });
-
   it("submit_lesson_section surfaces every invalid_document error legibly", async () => {
     // The 422 lists EVERY problem at once; each must be readable (code +
     // message + locator), never collapsed to "[object Object]".
@@ -2642,5 +2623,98 @@ describe("get_transcript pages", () => {
 
   it("tells the annotation tools' user to ask for detail='full'", () => {
     expect(tools.get("get_transcript")!.description).toContain("detail='full'");
+  });
+});
+
+describe("study record, uploads and lesson helpers", () => {
+  it("get_study_stats reads /stats/overview", async () => {
+    mockFetch(jsonResponse({ day_start_hour: 4, streak: { current: 3 } }));
+    const result = await call("get_study_stats", {});
+    expect(lastUrl).toBe("https://api.test/api/v1/stats/overview");
+    expect(JSON.parse(textOf(result)).streak.current).toBe(3);
+  });
+
+  it("get_submission_status reads the episode's status", async () => {
+    mockFetch(jsonResponse({ submission_id: "s/1", status: "processing", progress: 40 }));
+    await call("get_submission_status", { submission_id: "s/1" });
+    expect(lastUrl).toBe("https://api.test/api/v1/submissions/s%2F1/status");
+  });
+
+  it("list_collections reads /collections", async () => {
+    mockFetch(jsonResponse({ collections: [] }));
+    await call("list_collections", {});
+    expect(lastUrl).toBe("https://api.test/api/v1/collections");
+  });
+
+  it("resolve_audio POSTs the quotes in order", async () => {
+    mockFetch(jsonResponse({ spans: [{ start: 1.2, end: 3.4 }] }));
+    await call("resolve_audio", {
+      submission_id: "s1",
+      spans: [{ quote: "guten Morgen", near_position: 3 }],
+    });
+    expect(lastUrl).toBe("https://api.test/api/v1/lessons/resolve-audio");
+    expect(lastInit.method).toBe("POST");
+    expect(JSON.parse(String(lastInit.body))).toEqual({
+      submission_id: "s1",
+      spans: [{ quote: "guten Morgen", near_position: 3 }],
+    });
+  });
+
+  it("get_lesson_view_url reads the lesson's view link", async () => {
+    mockFetch(jsonResponse({ url: "https://r2/x", expires_in: 600 }));
+    await call("get_lesson_view_url", { lesson_id: "l1" });
+    expect(lastUrl).toBe("https://api.test/api/v1/lessons/l1/view-url");
+  });
+
+  it("upload_episode sends the file and the settings as multipart, with a stable key", async () => {
+    const file = path.join(clipDir, "episode.mp3");
+    await fs.writeFile(file, Buffer.from("ID3 not really audio"));
+    mockFetch(jsonResponse({ submission_id: "new-1", status: "queued" }, 201));
+    const args = {
+      file_path: file,
+      native_language: "EN",
+      level: "B1",
+      level_chosen: true,
+      collection: "my-channel",
+    };
+    const result = await call("upload_episode", args);
+    expect(result.isError).toBeFalsy();
+    expect(lastUrl).toBe("https://api.test/api/v1/submissions");
+    expect(lastInit.method).toBe("POST");
+    const form = lastInit.body as FormData;
+    expect(form.get("native_language")).toBe("en");
+    expect(form.get("level")).toBe("B1");
+    expect(form.get("level_chosen")).toBe("true");
+    expect(form.get("collection")).toBe("my-channel");
+    expect(form.has("notify")).toBe(false);
+    const audio = form.get("audio") as File;
+    expect(audio.name).toBe("episode.mp3");
+    expect(audio.type).toBe("audio/mpeg");
+    expect(await audio.text()).toBe("ID3 not really audio");
+    const key = (lastInit.headers as Record<string, string>)["Idempotency-Key"]!;
+    expect(key).toMatch(/^[A-Za-z0-9_-]{16,64}$/);
+
+    // The same file and settings again: the same key, so the server returns
+    // the first upload rather than processing (and charging) a second.
+    mockFetch(jsonResponse({ submission_id: "new-1", status: "queued" }, 201));
+    await call("upload_episode", args);
+    expect((lastInit.headers as Record<string, string>)["Idempotency-Key"]).toBe(key);
+  });
+
+  it("a different setting or a changed file makes a different upload key", () => {
+    const base = uploadKey("/a/ep.mp3", 100, 1_700_000_000_000, { level: "B1" });
+    expect(uploadKey("/a/ep.mp3", 100, 1_700_000_000_000, { level: "B2" })).not.toBe(base);
+    expect(uploadKey("/a/ep.mp3", 101, 1_700_000_000_000, { level: "B1" })).not.toBe(base);
+    expect(uploadKey("/a/ep.mp3", 100, 1_700_000_001_000, { level: "B1" })).not.toBe(base);
+  });
+
+  it("upload_episode refuses a path that is not a file, before any request", async () => {
+    mockFetchReject(new Error("must not fetch"));
+    const result = await call("upload_episode", {
+      file_path: path.join(clipDir, "missing.mp3"),
+      native_language: "en",
+    });
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toContain("No file at");
   });
 });

@@ -1,11 +1,12 @@
+import { createHash } from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
+import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type {
-  McpServer,
-  ToolCallback,
-} from "@modelcontextprotocol/sdk/server/mcp.js";
-import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+  CallToolResult,
+  ToolAnnotations,
+} from "@modelcontextprotocol/sdk/types.js";
 import { ApiError, type LingoChunkClient, type QueryValue } from "./client.js";
 import type { Config } from "./config.js";
 import { GUIDES, GUIDE_TOPICS, type GuideTopic } from "./generated/guides.js";
@@ -257,7 +258,10 @@ function params(obj: object): Record<string, QueryValue> {
 // Shared cadence for the async-job pollers (deck export and language apply):
 // both start a job then poll its status to completion.
 const POLL_INTERVAL_MS = 2_000;
-const POLL_BUDGET_MS = 60_000;
+// 40 s keeps a call inside the 60 s that ChatGPT and Codex give one tool
+// call (claude.ai gives 240 s); a job still running is reported with how to
+// check on it later.
+const POLL_BUDGET_MS = 40_000;
 // Fallback wait when a 429 carries no Retry-After.
 const POLL_RETRY_FALLBACK_MS = 5_000;
 
@@ -290,7 +294,7 @@ async function triggerExport(
   }
 }
 
-/** Start a deck export, then poll its status for up to ~60s and return a compact
+/** Start a deck export, then poll its status for up to ~40s and return a compact
  *  result the agent can act on. The endpoint does not re-enqueue while a job is
  *  in flight, so a 429 while triggering is absorbed with a Retry-After backoff
  *  (not an abort). A 400 (e.g. a deck with no linked submission) or 403 bubbles
@@ -369,7 +373,7 @@ async function commitDraft(
   }
 }
 
-/** Commit a language draft, then poll the apply job for up to ~60s. On success
+/** Commit a language draft, then poll the apply job for up to ~40s. On success
  *  resolve the new sibling's submission id via list_languages. A 409 (the draft
  *  is missing sentence positions) or 403 bubbles up as an ApiError.
  *
@@ -481,7 +485,7 @@ async function triggerPlan(
   }
 }
 
-/** Trigger the lesson-path planner, then poll the planner job for up to ~60s.
+/** Trigger the lesson-path planner, then poll the planner job for up to ~40s.
  *  Planning usually takes 60-90s, so budget exhaustion returns a friendly
  *  {status:'pending'} ("call get_lesson_path in a minute") rather than an
  *  error, mirroring exportAndPoll's overrun. A benign 409 (see triggerPlan) is
@@ -532,6 +536,148 @@ async function planAndPoll(
  *  hosted multi-user HTTP server, where writing to the local filesystem is
  *  meaningless to the caller - so get_audio_clip is not offered and sibling
  *  descriptions stop pointing at it. */
+/** What a tool does to the user's account, as MCP tool annotations. Clients
+ *  act on them: ChatGPT asks the user to confirm every call to a tool not
+ *  marked read-only, and Claude groups tools by them for permissions. Every
+ *  tool has an entry (a test enforces it); an unknown name falls back to an
+ *  ordinary write, the cautious default. openWorldHint is true only where a
+ *  call can publish something beyond the user's own account. */
+const READ: ToolAnnotations = {
+  readOnlyHint: true,
+  destructiveHint: false,
+  idempotentHint: true,
+  openWorldHint: false,
+};
+const WRITE: ToolAnnotations = {
+  readOnlyHint: false,
+  destructiveHint: false,
+  idempotentHint: false,
+  openWorldHint: false,
+};
+const WRITE_REPEATABLE: ToolAnnotations = { ...WRITE, idempotentHint: true };
+const REPLACE_OR_DELETE: ToolAnnotations = {
+  readOnlyHint: false,
+  destructiveHint: true,
+  idempotentHint: true,
+  openWorldHint: false,
+};
+const PUBLISH: ToolAnnotations = { ...WRITE, openWorldHint: true };
+
+export const TOOL_ANNOTATIONS: Readonly<Record<string, ToolAnnotations>> = {
+  // Reading the account
+  get_vocabulary: READ,
+  lookup_word: READ,
+  list_library: READ,
+  get_transcript: READ,
+  get_audio_url: READ,
+  search_examples: READ,
+  get_study_stats: READ,
+  get_submission_status: READ,
+  list_collections: READ,
+  list_decks: READ,
+  list_lessons: READ,
+  get_lesson: READ,
+  get_lesson_view_url: READ,
+  list_courses: READ,
+  list_languages: READ,
+  list_annotations: READ,
+  get_lesson_path: READ,
+  get_translation_source: READ,
+  get_lesson_translation_source: READ,
+  get_lesson_path_translation_source: READ,
+  get_lesson_writer_brief: READ,
+  // Guidance and dry runs: they store nothing
+  whats_possible: READ,
+  get_authoring_guide: READ,
+  validate_lesson: READ,
+  resolve_audio: READ,
+  // Adding to the account (get_audio_clip writes a file on this computer)
+  get_audio_clip: WRITE_REPEATABLE,
+  add_card: WRITE_REPEATABLE,
+  export_anki_deck: WRITE_REPEATABLE,
+  create_course: WRITE,
+  add_language: WRITE,
+  put_language_translations: WRITE_REPEATABLE,
+  commit_language: WRITE,
+  create_annotation: WRITE,
+  plan_lesson_path: WRITE,
+  submit_lesson_section: WRITE,
+  put_lesson_path_translation: WRITE,
+  put_lesson_section_translation: WRITE,
+  // Can publish beyond the account (a public lesson, an upload into a
+  // collection)
+  save_lesson: PUBLISH,
+  upload_episode: PUBLISH,
+  // Replacing or deleting what is there
+  update_lesson: REPLACE_OR_DELETE,
+  update_annotation: REPLACE_OR_DELETE,
+  put_lesson_translation: REPLACE_OR_DELETE,
+  delete_lesson: REPLACE_OR_DELETE,
+  delete_course: REPLACE_OR_DELETE,
+  delete_annotation: REPLACE_OR_DELETE,
+  discard_language_draft: REPLACE_OR_DELETE,
+};
+
+/** The server with registerTool adding each tool's annotations. */
+function withAnnotations(server: McpServer): McpServer {
+  const register = server.registerTool.bind(server) as (
+    name: string,
+    config: Record<string, unknown>,
+    cb: unknown,
+  ) => unknown;
+  return new Proxy(server, {
+    get(target, prop, receiver) {
+      if (prop !== "registerTool") return Reflect.get(target, prop, receiver);
+      return (name: string, config: Record<string, unknown>, cb: unknown) =>
+        register(
+          name,
+          { ...config, annotations: TOOL_ANNOTATIONS[name] ?? WRITE },
+          cb,
+        );
+    },
+  });
+}
+
+/** One upload's Idempotency-Key: the same file, unchanged, with the same
+ *  settings gives the same key, so an agent's retry after a lost answer
+ *  returns the first upload instead of making (and charging) a second. The
+ *  server keeps a key for a day and accepts 16-64 characters of [A-Za-z0-9_-]. */
+export function uploadKey(
+  filePath: string,
+  size: number,
+  mtimeMs: number,
+  fields: Record<string, string | undefined>,
+): string {
+  const settled = Object.keys(fields)
+    .sort()
+    .map((k) => [k, fields[k] ?? null]);
+  const digest = createHash("sha256")
+    .update(JSON.stringify([filePath, size, Math.trunc(mtimeMs), settled]))
+    .digest("hex");
+  return `mcp-${digest.slice(0, 40)}`;
+}
+
+/** The media type an upload is sent as, from its extension; the server
+ *  probes the content itself, so an unknown type is sent as octet-stream. */
+const UPLOAD_TYPES: Record<string, string> = {
+  ".mp3": "audio/mpeg",
+  ".m4a": "audio/mp4",
+  ".aac": "audio/aac",
+  ".wav": "audio/wav",
+  ".ogg": "audio/ogg",
+  ".opus": "audio/ogg",
+  ".oga": "audio/ogg",
+  ".flac": "audio/flac",
+  ".webm": "audio/webm",
+  ".mp4": "video/mp4",
+  ".mov": "video/quicktime",
+  ".mkv": "video/x-matroska",
+};
+
+function mediaTypeFor(filePath: string): string {
+  return UPLOAD_TYPES[path.extname(filePath).toLowerCase()] ?? "application/octet-stream";
+}
+
 export type ToolMode = "local" | "remote";
 
 export function registerTools(
@@ -541,47 +687,7 @@ export function registerTools(
   mode: ToolMode = "local",
 ): void {
   const local = mode === "local";
-
-  // The guided page is retired and the Lessons tab is the one learner path, so
-  // the path tools carry lesson-path names (0.14.0). Every renamed tool is
-  // registered TWICE from one config + one handler - the forward name and the
-  // old guided_* name as a deprecated alias - so the pair cannot drift. Only
-  // the TOOL names moved: the endpoints stay at /guided/..., and the
-  // guided:read / guided:write SCOPES are unchanged because live tokens carry
-  // them verbatim.
-  const warnedDeprecated = new Set<string>();
-  const registerRenamed = <Args extends z.ZodRawShape>(
-    name: string,
-    deprecatedAlias: string,
-    config: { title: string; description: string; inputSchema: Args },
-    cb: ToolCallback<Args>,
-  ): void => {
-    server.registerTool(name, config, cb);
-    server.registerTool(
-      deprecatedAlias,
-      {
-        ...config,
-        title: `${config.title} (deprecated alias)`,
-        description:
-          `Deprecated alias of ${name}; will be removed in a future ` +
-          `release. ${config.description}`,
-      },
-      // The alias forwards to the SAME handler instance, so behaviour cannot
-      // drift; only the call-time deprecation notice is added. The args are
-      // opaque here (the schema is shared verbatim), hence the cast.
-      ((...args: unknown[]) => {
-        if (!warnedDeprecated.has(deprecatedAlias)) {
-          warnedDeprecated.add(deprecatedAlias);
-          // stderr only: stdout carries the stdio MCP protocol.
-          console.error(
-            `[lingochunk-mcp] "${deprecatedAlias}" is a deprecated alias of ` +
-              `"${name}" and will be removed in a future release.`,
-          );
-        }
-        return (cb as (...a: unknown[]) => Promise<CallToolResult>)(...args);
-      }) as unknown as ToolCallback<Args>,
-    );
-  };
+  server = withAnnotations(server);
 
   /** The teaching pack a lesson-path section is briefed and submitted under.
    *  Optional on the wire: omitting it takes the server's default pack, which
@@ -1243,7 +1349,7 @@ export function registerTools(
       description:
         "Export one of the user's decks to an Anki .apkg and return a download " +
         "URL. Running it costs nothing (no LLM). This starts the export and polls " +
-        "status for up to ~60s, absorbing rate limits with a Retry-After backoff " +
+        "status for up to ~40s, absorbing rate limits with a Retry-After backoff " +
         "and never starting a second job while one is already in flight. It " +
         "returns {status:'ready', download_url} when the file is ready, " +
         "{status:'pending'} (call again shortly to keep checking) while it " +
@@ -1659,7 +1765,6 @@ export function registerTools(
         "(e.g. abandoned drafts crowding the 100-lesson cap). 404 means the " +
         "id does not exist or is not the user's. Requires the lessons:write " +
         "scope.",
-      annotations: { destructiveHint: true, idempotentHint: true },
       inputSchema: {
         lesson_id: z
           .string()
@@ -1725,7 +1830,6 @@ export function registerTools(
         "lessons always survive. Destructive only to the grouping, and " +
         "idempotent. 404 means the id does not exist or is not the user's. " +
         "Requires the lessons:write scope.",
-      annotations: { destructiveHint: true, idempotentHint: true },
       inputSchema: {
         course_id: z
           .string()
@@ -1991,7 +2095,7 @@ export function registerTools(
         "fanned out with add_language, or drafted into another language " +
         "(409 enrichment_incomplete). This starts the apply job and polls it " +
         "for up to " +
-        "~60s: it returns {status:'completed', submission_id} with the new " +
+        "~40s: it returns {status:'completed', submission_id} with the new " +
         "sibling's id when ready, {status:'processing'} (call list_languages " +
         "shortly to check) if it is still applying, or {status:'failed'} to " +
         "retry. A duplicate commit while a job is in flight converges safely. " +
@@ -2021,7 +2125,6 @@ export function registerTools(
         "untouched). Destructive: only discard a draft the user has asked to " +
         "abandon or restart. Returns {deleted_sentences}. Requires the " +
         "translations:write scope.",
-      annotations: { destructiveHint: true, idempotentHint: true },
       inputSchema: {
         submission_id: z.string().min(1).describe("The submission id."),
         language: z
@@ -2190,9 +2293,8 @@ export function registerTools(
       ),
   );
 
-  registerRenamed(
+  server.registerTool(
     "get_lesson_path_translation_source",
-    "get_guided_translation_source",
     {
       title: "Get a lesson path's translation source",
       description:
@@ -2223,9 +2325,8 @@ export function registerTools(
       runJson(() => client.getGuidedTranslationSource(submission_id, language)),
   );
 
-  registerRenamed(
+  server.registerTool(
     "put_lesson_path_translation",
-    "put_guided_plan_translation",
     {
       title: "Mint the sibling's translated lesson-path plan",
       description:
@@ -2269,9 +2370,8 @@ export function registerTools(
       ),
   );
 
-  registerRenamed(
+  server.registerTool(
     "put_lesson_section_translation",
-    "put_guided_section_translation",
     {
       title: "Attach one translated lesson-path part to the sibling",
       description:
@@ -2510,7 +2610,6 @@ export function registerTools(
         "corrected offsets). Returns {deleted, annotation_id}. 404 means the id " +
         "does not exist or is not on this episode. Requires the " +
         "annotations:write scope.",
-      annotations: { destructiveHint: true, idempotentHint: true },
       inputSchema: {
         submission_id: z.string().min(1).describe("The submission id."),
         annotation_id: z
@@ -2525,9 +2624,8 @@ export function registerTools(
 
   // --- Lesson path tools (phase G1; renamed from guided_* in 0.14.0) -------
 
-  registerRenamed(
+  server.registerTool(
     "plan_lesson_path",
-    "plan_guided_path",
     {
       title: "Plan a lesson path",
       description:
@@ -2535,7 +2633,7 @@ export function registerTools(
         "segments the episode into ordered sections, each a slice with a focus " +
         "and a lesson slot to fill. Planning is server-side (spends none of " +
         "your tokens) and COUNTS against the user's daily lesson-path budget. " +
-        "This starts the planner and polls it for up to ~60s; planning usually " +
+        "This starts the planner and polls it for up to ~40s; planning usually " +
         "takes 60-90s, so on a longer run it returns {status:'pending'} - call " +
         "get_lesson_path in a minute to read the sections. It returns " +
         "{status:'ready'} once the path is planned, or when a path already " +
@@ -2551,9 +2649,8 @@ export function registerTools(
       runResult(() => planAndPoll(client, submission_id)),
   );
 
-  registerRenamed(
+  server.registerTool(
     "get_lesson_path",
-    "get_guided_path",
     {
       title: "Get the lesson path",
       description:
@@ -2576,9 +2673,8 @@ export function registerTools(
 
   // --- Lesson writer tools (phase G2; renamed from guided_* in 0.14.0) -----
 
-  registerRenamed(
+  server.registerTool(
     "get_lesson_writer_brief",
-    "get_guided_writer_brief",
     {
       title: "Get the lesson writer brief",
       description:
@@ -2607,9 +2703,8 @@ export function registerTools(
       runJson(() => client.getGuidedWriterBrief(submission_id, pack)),
   );
 
-  registerRenamed(
+  server.registerTool(
     "submit_lesson_section",
-    "submit_guided_lesson",
     {
       title: "Submit a lesson-path section",
       description:
@@ -2681,4 +2776,237 @@ export function registerTools(
         }),
       ),
   );
+
+  // --- Study record, uploads and lesson helpers -----------------------------
+
+  server.registerTool(
+    "get_study_stats",
+    {
+      title: "Get study stats",
+      description:
+        "The user's own study record in LingoChunk: where today stands " +
+        "against their daily goal, the streak, lifetime totals, a " +
+        "day-by-day window ending today (days with no study are zeros) and " +
+        "their study settings. A study day turns over at day_start_hour " +
+        "local time (4 am), not midnight, and every date is already in the " +
+        "user's own time zone. Use it to answer 'how am I doing?', to " +
+        "encourage, or to decide what to practise next. Requires the " +
+        "stats:read scope (a connection made before this tool existed may " +
+        "need to be reconnected to grant it).",
+      inputSchema: {},
+    },
+    async () => runJson(() => client.getStudyStats()),
+  );
+
+  server.registerTool(
+    "get_submission_status",
+    {
+      title: "Get an episode's processing status",
+      description:
+        "Processing status of one of the user's OWN uploads: status " +
+        "(queued, processing, ready, failed, ...), progress, the current " +
+        "step, any error, and the learning and translation languages " +
+        "(with how the learning language was detected when it was not " +
+        "given). Poll it after an upload until 'ready' - every minute or " +
+        "so, not in a tight loop; a long recording takes several minutes. " +
+        "Requires the submissions:write scope.",
+      inputSchema: {
+        submission_id: z.string().min(1).describe("The submission id."),
+      },
+    },
+    async ({ submission_id }) =>
+      runJson(() => client.getSubmissionStatus(submission_id)),
+  );
+
+  server.registerTool(
+    "list_collections",
+    {
+      title: "List collections",
+      description:
+        "The collections (channels) the user may publish an episode to: " +
+        "the ones they own. Pass a slug from here as upload_episode's " +
+        "'collection' to publish the upload into it. Requires the " +
+        "submissions:write scope.",
+      inputSchema: {},
+    },
+    async () => runJson(() => client.listCollections()),
+  );
+
+  server.registerTool(
+    "resolve_audio",
+    {
+      title: "Resolve quotes to audio windows",
+      description:
+        "Turn quotes copied from a transcript into word-precise, padded " +
+        "{start, end} audio windows for lesson blocks, instead of " +
+        "hand-picking sentence-boundary seconds. A quote may start " +
+        "mid-sentence and cross sentence boundaries; matching ignores " +
+        "case, punctuation and spacing. Give near_position (a sentence " +
+        "position close to the quote) to narrow the search and allow " +
+        "tolerant matching on an edited transcript. Results come back in " +
+        "request order; a quote that cannot be found confidently returns " +
+        "an error entry rather than a guess. Stores nothing. Requires the " +
+        "lessons:write scope.",
+      inputSchema: {
+        submission_id: z.string().min(1).describe("The episode the quotes come from."),
+        spans: z
+          .array(
+            z.object({
+              quote: z
+                .string()
+                .min(1)
+                .max(400)
+                .describe("Text copied from the transcript."),
+              near_position: z
+                .number()
+                .int()
+                .min(1)
+                .max(1_000_000)
+                .optional()
+                .describe("A sentence position close to the quote."),
+            }),
+          )
+          .min(1)
+          .max(20)
+          .describe("1-20 quotes to resolve."),
+      },
+    },
+    async ({ submission_id, spans }) =>
+      runJson(() => client.resolveAudio({ submission_id, spans })),
+  );
+
+  server.registerTool(
+    "get_lesson_view_url",
+    {
+      title: "Get a lesson's view link",
+      description:
+        "A short-lived link that opens one of the user's HTML lessons in a " +
+        "browser (owner only). For a native lesson.v1 document, give the " +
+        "user the app_url from save_lesson or list_lessons instead: those " +
+        "open in the app. Requires the lessons:write scope.",
+      inputSchema: {
+        lesson_id: z.string().min(1).describe("The lesson id."),
+      },
+    },
+    async ({ lesson_id }) =>
+      runJson(() => client.getLessonViewUrl(lesson_id)),
+  );
+
+  if (local) {
+    server.registerTool(
+      "upload_episode",
+      {
+        title: "Upload an episode",
+        description:
+          "Upload an audio file (or a video file, kept for its sound only) " +
+          "from THIS computer to the user's LingoChunk library and queue it " +
+          "for processing: transcription, translation and vocabulary. Then " +
+          "poll get_submission_status until it is 'ready' (several minutes " +
+          "for a long recording) and work with it like any other episode. " +
+          "Uploads count against the plan's daily and monthly allowances and " +
+          "its size and length limits, so upload only what the user asked " +
+          "for. The same unchanged file sent again with the same settings " +
+          "within a day returns the first upload instead of a second one, so " +
+          "retrying after a lost answer is safe. 'collection' publishes the " +
+          "episode into a collection the user owns (see list_collections): " +
+          "only when the user asked. Requires the submissions:write scope.",
+        inputSchema: {
+          file_path: z
+            .string()
+            .min(1)
+            .describe("Path of the audio or video file on this computer."),
+          native_language: z
+            .string()
+            .min(2)
+            .max(16)
+            .transform((v) => v.trim().toLowerCase())
+            .describe("The language translations are written in (e.g. 'en')."),
+          learning_language: z
+            .string()
+            .min(2)
+            .max(16)
+            .transform((v) => v.trim().toLowerCase())
+            .optional()
+            .describe(
+              "The language spoken in the recording; omit (or 'auto') to " +
+                "have it detected.",
+            ),
+          level: z
+            .enum(["A1", "A2", "B1", "B2", "C1", "C2"])
+            .optional()
+            .describe("CEFR level to pitch the episode at."),
+          level_chosen: z
+            .boolean()
+            .optional()
+            .describe(
+              "true when the user chose this level for this recording; " +
+                "otherwise a level may be fitted to the content.",
+            ),
+          title: z
+            .string()
+            .min(1)
+            .max(200)
+            .optional()
+            .describe("Episode title; defaults to the file name."),
+          collection: z
+            .string()
+            .min(1)
+            .max(100)
+            .optional()
+            .describe("Slug of a collection the user owns, to publish into."),
+          notify: z
+            .boolean()
+            .optional()
+            .describe("true to email the user when processing finishes."),
+          enrichment_mode: z
+            .enum(["server", "agent"])
+            .optional()
+            .describe(
+              "'server' (default) lets LingoChunk write the meanings; " +
+                "'agent' leaves them for you to fill in with the " +
+                "add-language tools (plan feature byo_enrichment).",
+            ),
+          lesson_production: z
+            .enum(["none", "teaser", "full"])
+            .optional()
+            .describe(
+              "Write lessons automatically when processing finishes: " +
+                "'teaser' (the first lesson and the course plan) or 'full'. " +
+                "Default 'none'.",
+            ),
+        },
+      },
+      async (args) =>
+        runResult(async () => {
+          const filePath = path.resolve(args.file_path);
+          const stat = await fs.stat(filePath).catch(() => undefined);
+          if (!stat?.isFile()) {
+            throw new Error(`No file at ${filePath}.`);
+          }
+          const fields: Record<string, string | undefined> = {
+            native_language: args.native_language,
+            learning_language: args.learning_language,
+            level: args.level,
+            level_chosen:
+              args.level_chosen === undefined ? undefined : String(args.level_chosen),
+            title: args.title,
+            collection: args.collection,
+            notify: args.notify === undefined ? undefined : String(args.notify),
+            enrichment_mode: args.enrichment_mode,
+            lesson_production: args.lesson_production,
+          };
+          const key = uploadKey(filePath, stat.size, stat.mtimeMs, fields);
+          const created = await client.createSubmission(
+            {
+              path: filePath,
+              name: path.basename(filePath),
+              type: mediaTypeFor(filePath),
+            },
+            fields,
+            key,
+          );
+          return jsonResult(created);
+        }),
+    );
+  }
 }

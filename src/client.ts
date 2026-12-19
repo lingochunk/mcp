@@ -310,6 +310,8 @@ export type QueryValue = string | number | boolean | undefined | null;
 
 /** How long any single request may take before we abort it. */
 export const REQUEST_TIMEOUT_MS = 30_000;
+/** An upload sends the whole file: allow it far longer than a read. */
+export const UPLOAD_TIMEOUT_MS = 15 * 60_000;
 /** Refuse to buffer a clip larger than this (a runaway or wrong endpoint). */
 export const MAX_CLIP_BYTES = 25 * 1024 * 1024;
 /** Never read more than this much of an error body into the message. */
@@ -1092,4 +1094,81 @@ export class LingoChunkClient {
       body,
     );
   }
+
+  // --- Study record, uploads and lesson helpers (0.15.0) ------------------
+
+  /** The token holder's own study record: today, the streak, the totals, a
+   *  window of days and the learner's study settings (stats:read). */
+  getStudyStats(): Promise<unknown> {
+    return this.getJson("/stats/overview");
+  }
+
+  /** Processing status of one of the caller's own submissions: the poll
+   *  target after an upload (submissions:write). */
+  getSubmissionStatus(submissionId: string): Promise<unknown> {
+    return this.getJson(
+      `/submissions/${encodeURIComponent(submissionId)}/status`,
+    );
+  }
+
+  /** The collections the caller may publish an upload to (submissions:write). */
+  listCollections(): Promise<unknown> {
+    return this.getJson("/collections");
+  }
+
+  /** Resolve transcript quotes to word-precise, padded audio windows for
+   *  lesson blocks. Stores nothing (lessons:write). */
+  resolveAudio(body: {
+    submission_id: string;
+    spans: { quote: string; near_position?: number }[];
+  }): Promise<unknown> {
+    return this.postJson("/lessons/resolve-audio", body);
+  }
+
+  /** A short-lived URL that opens an HTML lesson (owner only). */
+  getLessonViewUrl(lessonId: string): Promise<unknown> {
+    return this.getJson(`/lessons/${encodeURIComponent(lessonId)}/view-url`);
+  }
+
+  /** Upload a recording (or a video file, kept for its audio) from a local
+   *  path and queue it for processing. The Idempotency-Key makes a retry of
+   *  the same upload safe: the server answers a repeat with the first answer
+   *  and never charges it twice. */
+  async createSubmission(
+    file: { path: string; name: string; type: string },
+    fields: Record<string, string | undefined>,
+    idempotencyKey: string,
+  ): Promise<unknown> {
+    const form = new FormData();
+    form.set("audio", await fileBlob(file.path, file.type), file.name);
+    for (const [key, value] of Object.entries(fields)) {
+      if (value !== undefined && value !== "") form.set(key, value);
+    }
+    const headers = this.authHeaders("application/json");
+    headers["Idempotency-Key"] = idempotencyKey;
+    const res = await fetch(this.buildUrl("/submissions"), {
+      method: "POST",
+      headers,
+      body: form,
+      signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS),
+    });
+    if (!res.ok) {
+      await this.raiseForStatus(res);
+    }
+    return (await res.json()) as unknown;
+  }
+}
+
+/** A file as a Blob without reading it into memory where Node can (19.8+);
+ *  older Node reads it whole. */
+async function fileBlob(filePath: string, type: string): Promise<Blob> {
+  const fsModule = await import("node:fs");
+  const openAsBlob = (
+    fsModule as unknown as {
+      openAsBlob?: (p: string, o?: { type?: string }) => Promise<Blob>;
+    }
+  ).openAsBlob;
+  if (openAsBlob) return openAsBlob(filePath, { type });
+  const data = await fsModule.promises.readFile(filePath);
+  return new Blob([data], { type });
 }

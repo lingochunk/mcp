@@ -8,9 +8,13 @@
  *  answers in pages under a token budget, with `next_from_sentence` to carry
  *  on, and by default leaves out the fields only annotation work needs. */
 
-/** Estimated tokens one page of sentences may take. Under Claude Code's
- *  default 25k-token tool-output cap with room for the rest of the turn. */
-export const TRANSCRIPT_PAGE_TOKENS = 12_000;
+/** What one page of sentences may take, in estimated tokens and in
+ *  characters. Clients cap a tool result differently: Claude Code warns at
+ *  10k tokens, stops at 25k and moves text over 50,000 characters into a
+ *  file; claude.ai takes about 150,000 characters; Codex budgets 10k tokens
+ *  by default. A page stays under both numbers here. */
+export const TRANSCRIPT_PAGE_TOKENS = 10_000;
+export const TRANSCRIPT_PAGE_CHARS = 30_000;
 
 /** Sentences fetched from the API per call when the caller gave no time
  *  window: more than any page holds, so a page is never short for lack of
@@ -134,6 +138,7 @@ export function pageTranscript(
   detail: TranscriptDetail,
   cappedTo: number | undefined,
   budget = TRANSCRIPT_PAGE_TOKENS,
+  charBudget = TRANSCRIPT_PAGE_CHARS,
 ): Record<string, unknown> {
   const fetched = Array.isArray(slice.sentences) ? slice.sentences : undefined;
   if (!fetched || fetched.length === 0) {
@@ -145,12 +150,20 @@ export function pageTranscript(
   );
   const page: Record<string, unknown>[] = [];
   let used = 0;
+  let usedChars = 0;
   for (const sentence of shaped) {
-    const cost = estimateTokens(JSON.stringify(sentence)) + 1;
+    const json = JSON.stringify(sentence);
+    const cost = estimateTokens(json) + 1;
     // Always at least one sentence, so a page can never be empty.
-    if (page.length > 0 && used + cost > budget) break;
+    if (
+      page.length > 0 &&
+      (used + cost > budget || usedChars + json.length + 1 > charBudget)
+    ) {
+      break;
+    }
     page.push(sentence);
     used += cost;
+    usedChars += json.length + 1;
   }
   const last = fetched[page.length - 1]!;
   const total =

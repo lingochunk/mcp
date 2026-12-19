@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   TRANSCRIPT_FETCH_SENTENCES,
+  TRANSCRIPT_PAGE_CHARS,
   TRANSCRIPT_PAGE_TOKENS,
   estimateTokens,
   pageTranscript,
@@ -73,6 +74,7 @@ describe("pageTranscript", () => {
     expect(sentences.length).toBeGreaterThan(50);
     expect(sentences.length).toBeLessThan(fetched.sentences!.length);
     expect(estimateTokens(JSON.stringify(page))).toBeLessThan(TRANSCRIPT_PAGE_TOKENS + 500);
+    expect(JSON.stringify(page).length).toBeLessThan(TRANSCRIPT_PAGE_CHARS + 1_000);
     expect(page.next_from_sentence).toBe(sentences.length + 1);
     expect(page.returned).toEqual({
       from_sentence: 1,
@@ -133,17 +135,17 @@ describe("pageTranscript", () => {
   });
 
   it("carries on past a capped fetch that fitted whole", () => {
-    const page = pageTranscript(slice(1, 30, 900), "compact", 30, 1_000_000);
+    const page = pageTranscript(slice(1, 30, 900), "compact", 30, 1_000_000, 1_000_000);
     expect(page.next_from_sentence).toBe(31);
   });
 
   it("ends at the transcript's last sentence even when capped", () => {
-    const page = pageTranscript(slice(1, 30, 30), "compact", 30, 1_000_000);
+    const page = pageTranscript(slice(1, 30, 30), "compact", 30, 1_000_000, 1_000_000);
     expect(page.next_from_sentence).toBeNull();
   });
 
   it("ends when a capped fetch came back short of the cap", () => {
-    const page = pageTranscript(slice(1, 12, 900), "compact", 30, 1_000_000);
+    const page = pageTranscript(slice(1, 12, 900), "compact", 30, 1_000_000, 1_000_000);
     expect(page.next_from_sentence).toBeNull();
   });
 
