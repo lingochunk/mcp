@@ -1412,7 +1412,7 @@ export function registerTools(
           .optional()
           .describe("LEGACY: the complete self-contained HTML document."),
         document: z
-          .record(z.unknown())
+          .record(z.string(), z.unknown())
           .optional()
           .describe(
             "A lesson.v1 document (format:'lesson.v1'). The server is the " +
@@ -1481,7 +1481,7 @@ export function registerTools(
         "scope.",
       inputSchema: {
         document: z
-          .record(z.unknown())
+          .record(z.string(), z.unknown())
           .describe(
             "A lesson.v1 document (same shape as save_lesson's document).",
           ),
@@ -1601,7 +1601,7 @@ export function registerTools(
                     "the array as the PREVIOUS ops left it.",
                 ),
               value: z
-                .record(z.unknown())
+                .record(z.string(), z.unknown())
                 .optional()
                 .describe(
                   "The lesson.v1 block object (required for replace/insert; " +
@@ -1618,7 +1618,7 @@ export function registerTools(
               "ordered by descending block number.",
           ),
         document: z
-          .record(z.unknown())
+          .record(z.string(), z.unknown())
           .optional()
           .describe(
             "A full replacement lesson.v1 document (for rewrites). Exactly " +
@@ -2738,7 +2738,7 @@ export function registerTools(
           ),
         pack: packInput,
         document: z
-          .record(z.unknown())
+          .record(z.string(), z.unknown())
           .describe(
             "The lesson.v1 document (format:'lesson.v1') composed from the " +
               "brief. The server is the validator of record; on 422 read the " +

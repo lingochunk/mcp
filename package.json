@@ -1,6 +1,6 @@
 {
   "name": "@lingochunk/mcp",
-  "version": "0.14.0",
+  "version": "0.15.0",
   "description": "Model Context Protocol server for the LingoChunk public API: your FSRS-graded vocabulary, native-audio transcripts and clips, and library, as tools for a coding agent.",
   "license": "MIT",
   "private": false,
@@ -26,8 +26,8 @@
     "prepare": "npm run build"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.29.0",
-    "zod": "^3.23.8"
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
@@ -37,10 +37,10 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/lingochunk/lingochunk-mcp.git"
+    "url": "git+https://github.com/lingochunk/mcp.git"
   },
-  "homepage": "https://github.com/lingochunk/lingochunk-mcp#readme",
+  "homepage": "https://github.com/lingochunk/mcp#readme",
   "bugs": {
-    "url": "https://github.com/lingochunk/lingochunk-mcp/issues"
+    "url": "https://github.com/lingochunk/mcp/issues"
   }
 }
