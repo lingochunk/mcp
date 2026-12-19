@@ -98,14 +98,15 @@ install; you add it to your assistant and sign in.
 | Your assistant | How to connect |
 |---|---|
 | **claude.ai** (web, desktop, mobile - including the free plan) | Settings → Connectors → *Add custom connector* → URL `https://lingochunk.com/mcp`. A LingoChunk sign-in screen opens; approve and you are connected. |
-| **Claude Code** (terminal or web) | `claude mcp add --transport http lingochunk https://lingochunk.com/mcp` and sign in on first use. Or install the plugin (`/plugin marketplace add lingochunk/lingochunk-mcp`, then `/plugin install lingochunk@lingochunk-mcp`), which also bundles the authoring skills. |
-| **ChatGPT** (paid plans) | Settings → enable *Developer mode* → Apps → "+" → the URL above. |
+| **Claude Code** (terminal or web) | `claude mcp add --transport http lingochunk https://lingochunk.com/mcp` and sign in on first use. Or install the plugin (`/plugin marketplace add lingochunk/mcp`, then `/plugin install lingochunk@lingochunk-mcp`), which also bundles the authoring skills. |
+| **ChatGPT** (web) | *Plugins* → *Add custom MCP server* → the URL above, then sign in. OpenAI documents this for Business and Enterprise/Edu workspaces (an admin adds it); availability on personal plans varies. |
+| **Codex** (OpenAI's coding agent) | `codex mcp add lingochunk --url https://lingochunk.com/mcp`, then `codex mcp login lingochunk`. |
 | **Mistral Le Chat** | *+ Add Connector* → Custom MCP Connector → the URL above. |
-| **Anything else that speaks MCP** | Add a custom connector/server by URL; sign in via OAuth or paste a personal access token (Settings → API tokens in LingoChunk). |
+| **Anything else that speaks MCP** | Add a custom connector/server by URL; sign in via OAuth or paste a personal access token (Settings → Connected apps in LingoChunk). |
 
 When you sign in, LingoChunk shows a consent screen listing exactly what the
 assistant may do (read your content, save lessons, write annotations, ...).
-The grant appears in **Settings → API tokens** and you can revoke it there at
+The grant appears in **Settings → Connected apps** and you can revoke it there at
 any time, like any other token.
 
 Scopes, if you use a token instead of the sign-in flow:
@@ -456,7 +457,7 @@ The trust model, in plain words:
 - **Publishing is explicit.** Lessons default to private. An episode is only
   visible where you published it. Private collections are member-gated with
   invite links you can revoke.
-- **Every connection is revocable.** Settings → API tokens lists every
+- **Every connection is revocable.** Settings → Connected apps lists every
   grant; revoke one and that assistant is out, immediately.
 - **Your data stays in the loop.** The authoring guides forbid the agent to
   send your content to any service other than LingoChunk, and the server
@@ -467,7 +468,7 @@ The trust model, in plain words:
 
 | Symptom | What it means | Fix |
 |---|---|---|
-| The agent says a scope is missing (403) | The connection was granted narrow permissions | Reconnect and approve the scope, or mint a token with it (Settings → API tokens) |
+| The agent says a scope is missing (403) | The connection was granted narrow permissions | Reconnect and approve the scope, or mint a token with it (Settings → Connected apps) |
 | "publish_not_submission_owner" | Publishing was attempted on an episode you don't own | Publish only your own episodes |
 | A lesson save is rejected with `dialogue_mismatch` or `unknown_positions` | The agent misquoted or mis-referenced the transcript | Nothing for you to do: it re-fetches and fixes; this is the grounding working |
 | "lesson_cap" (409) | You have 100 saved lessons | Ask the agent to list lessons and delete stale drafts |

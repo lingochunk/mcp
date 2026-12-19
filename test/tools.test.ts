@@ -11,7 +11,9 @@ import {
   CREDIT_CITATION_HIT,
   CREDIT_CITATION_TRANSCRIPT,
   CREDIT_POINTER,
+  TOOL_ANNOTATIONS,
   registerTools,
+  uploadKey,
 } from "../src/tools.js";
 import { GUIDES } from "../src/generated/guides.js";
 
@@ -21,6 +23,7 @@ interface Registered {
   handler: Handler;
   schema: z.ZodRawShape;
   description: string;
+  annotations: Record<string, unknown> | undefined;
 }
 
 /** A stand-in server that captures each tool's schema, description and
@@ -31,13 +34,18 @@ function fakeServer(): { server: McpServer; tools: Map<string, Registered> } {
   const server = {
     registerTool(
       name: string,
-      config: { inputSchema: z.ZodRawShape; description?: string },
+      config: {
+        inputSchema: z.ZodRawShape;
+        description?: string;
+        annotations?: Record<string, unknown>;
+      },
       handler: Handler,
     ): void {
       tools.set(name, {
         handler,
         schema: config.inputSchema,
         description: config.description ?? "",
+        annotations: config.annotations,
       });
     },
   } as unknown as McpServer;
@@ -84,6 +92,22 @@ function jsonResponse(body: unknown, status = 200, headers: HeadersInit = {}): R
   });
 }
 
+/** Install a fetch mock that answers every request with a fresh response
+ *  from `make`, recording every URL in `allUrls`. */
+let allUrls: string[] = [];
+function mockFetchEach(make: (url: string) => Response): void {
+  allUrls = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: string | URL, init?: RequestInit) => {
+      lastUrl = String(input);
+      lastInit = init ?? {};
+      allUrls.push(lastUrl);
+      return make(lastUrl);
+    }),
+  );
+}
+
 /** Install a fetch mock that rejects, to exercise timeout/network handling. */
 function mockFetchReject(err: unknown): void {
   vi.stubGlobal(
@@ -126,7 +150,7 @@ function textOf(result: CallToolResult): string {
 }
 
 describe("tool registration", () => {
-  it("registers all forty-seven tools", () => {
+  it("registers all forty-six tools", () => {
     expect([...tools.keys()].sort()).toEqual(
       [
         "add_card",
@@ -142,42 +166,83 @@ describe("tool registration", () => {
         "get_audio_clip",
         "get_audio_url",
         "get_authoring_guide",
-        "get_guided_path",
+        "get_lesson",
         "get_lesson_path",
         "get_lesson_path_translation_source",
-        "get_lesson_writer_brief",
-        "get_guided_translation_source",
-        "get_guided_writer_brief",
-        "get_lesson",
         "get_lesson_translation_source",
+        "get_lesson_view_url",
+        "get_lesson_writer_brief",
+        "get_study_stats",
+        "get_submission_status",
         "get_transcript",
         "get_translation_source",
         "get_vocabulary",
         "list_annotations",
+        "list_collections",
         "list_courses",
         "list_decks",
         "list_languages",
         "list_lessons",
         "list_library",
         "lookup_word",
-        "plan_guided_path",
         "plan_lesson_path",
+        "put_language_translations",
         "put_lesson_path_translation",
         "put_lesson_section_translation",
-        "put_guided_plan_translation",
-        "put_guided_section_translation",
-        "put_language_translations",
         "put_lesson_translation",
+        "resolve_audio",
         "save_lesson",
         "search_examples",
-        "submit_guided_lesson",
         "submit_lesson_section",
         "update_annotation",
         "update_lesson",
+        "upload_episode",
         "validate_lesson",
         "whats_possible",
       ].sort(),
     );
+  });
+
+  it("gives every tool an explicit annotation entry", () => {
+    const missing = [...tools.keys()].filter((name) => !(name in TOOL_ANNOTATIONS));
+    expect(missing).toEqual([]);
+    const stale = Object.keys(TOOL_ANNOTATIONS).filter((name) => !tools.has(name));
+    expect(stale).toEqual([]);
+  });
+
+  it("marks reads read-only and deletes destructive, with every hint explicit", () => {
+    for (const [name, tool] of tools) {
+      const a = tool.annotations ?? {};
+      for (const hint of ["readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"]) {
+        expect(typeof a[hint], `${name}.${hint}`).toBe("boolean");
+      }
+      if (name.startsWith("delete_") || name.startsWith("update_")) {
+        expect(a.destructiveHint, name).toBe(true);
+      }
+      if (/^(get|list|lookup|search)_/.test(name) && name !== "get_audio_clip") {
+        expect(a.readOnlyHint, name).toBe(true);
+      }
+    }
+    expect(tools.get("save_lesson")!.annotations!.openWorldHint).toBe(true);
+    expect(tools.get("add_card")!.annotations!.readOnlyHint).toBe(false);
+  });
+
+  it("marks a tool by the most one call can do", () => {
+    // Can replace what is there: a stored card, a draft's sentences.
+    for (const name of ["add_card", "put_language_translations", "put_lesson_translation"]) {
+      expect(tools.get(name)!.annotations!.destructiveHint, name).toBe(true);
+    }
+    // Can reach other people: a public lesson or its edition, a creator's note.
+    for (const name of [
+      "save_lesson",
+      "update_lesson",
+      "put_lesson_translation",
+      "submit_lesson_section",
+      "create_annotation",
+      "update_annotation",
+    ]) {
+      expect(tools.get(name)!.annotations!.openWorldHint, name).toBe(true);
+    }
   });
 
   // The folded put_guided_translation was split into the per-endpoint plan and
@@ -199,10 +264,10 @@ describe("tool registration", () => {
 });
 
 // The guided page was retired in 0.14.0 and the path tools took lesson-path
-// names. The old names stay registered as deprecated aliases so installed
-// skills keep working; these guards are the 0.12.0 pattern, one level up.
+// names; the old guided_* names were deprecated aliases until 0.15.0, which
+// removed them.
 describe("renamed lesson-path tools", () => {
-  const RENAMES: [deprecated: string, current: string][] = [
+  const RENAMES: [retired: string, current: string][] = [
     ["plan_guided_path", "plan_lesson_path"],
     ["get_guided_path", "get_lesson_path"],
     ["get_guided_writer_brief", "get_lesson_writer_brief"],
@@ -212,39 +277,18 @@ describe("renamed lesson-path tools", () => {
     ["put_guided_section_translation", "put_lesson_section_translation"],
   ];
 
-  it("registers both names for every rename", () => {
-    for (const [deprecated, current] of RENAMES) {
-      expect(tools.has(deprecated), `${deprecated} missing`).toBe(true);
+  it("registers only the current name of every rename", () => {
+    for (const [retired, current] of RENAMES) {
+      expect(tools.has(retired), `${retired} still registered`).toBe(false);
       expect(tools.has(current), `${current} missing`).toBe(true);
     }
   });
 
-  it("each alias declares its deprecation and points at the new name", () => {
-    for (const [deprecated, current] of RENAMES) {
-      const description = tools.get(deprecated)!.description;
-      expect(description.startsWith(`Deprecated alias of ${current};`)).toBe(
-        true,
-      );
-      expect(description).toContain("will be removed in a future release");
-    }
-  });
-
-  it("each alias shares the new tool's schema, so the pair cannot drift", () => {
-    for (const [deprecated, current] of RENAMES) {
-      expect(Object.keys(tools.get(deprecated)!.schema).sort()).toEqual(
-        Object.keys(tools.get(current)!.schema).sort(),
-      );
-    }
-  });
-
-  // Guard (the 0.12.0 pattern): a NON-deprecated description that still names
-  // an old tool sends the agent at a name that is on its way out. Aliases are
-  // exempt - naming themselves is the whole point of the deprecation notice.
-  it("no live description points at a deprecated tool name", () => {
-    const deprecated = new Set(RENAMES.map(([old]) => old));
+  // Guard (the 0.12.0 pattern): a description that still names an old tool
+  // sends the agent at a name the server no longer registers.
+  it("no description points at a retired tool name", () => {
     const offenders: string[] = [];
     for (const [name, tool] of tools.entries()) {
-      if (deprecated.has(name)) continue;
       for (const [old] of RENAMES) {
         // No old name is a substring of another old name, nor of any new one,
         // so a plain includes() is an exact check.
@@ -770,6 +814,74 @@ describe("write tools", () => {
       const payload = JSON.parse(textOf(await p));
       expect(payload.status).toBe("ready");
       expect(payload.download_url).toBe("https://r2/d.apkg");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  /** A fetch that answers each URL after `delayMs(url)` of fake time, so a
+   *  test can play a slow API against the call's budget. */
+  function slowFetch(answer: (url: string) => unknown, delayMs: (url: string) => number) {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        (input: string | URL) =>
+          new Promise<Response>((resolve) => {
+            const url = String(input);
+            setTimeout(() => resolve(jsonResponse(answer(url))), delayMs(url));
+          }),
+      ),
+    );
+  }
+
+  it("a polled call answers within its 40 s budget however slowly the API answers", async () => {
+    vi.useFakeTimers();
+    try {
+      // Codex's timings: the POST takes 10 s and every status 29 s; before,
+      // the call returned at 70 s, past a 60 s client limit.
+      slowFetch(
+        (url) => (url.endsWith("/export") ? { status: "queued" } : { status: "pending" }),
+        (url) => (url.endsWith("/export") ? 10_000 : 29_000),
+      );
+      const began = Date.now();
+      let doneAt = 0;
+      const p = call("export_anki_deck", { deck_id: 9 }).then((r) => {
+        doneAt = Date.now();
+        return r;
+      });
+      await vi.advanceTimersByTimeAsync(60_000);
+      const payload = JSON.parse(textOf(await p));
+      expect(payload.status).toBe("pending");
+      expect(doneAt - began).toBeLessThanOrEqual(40_000);
+
+      // The planner: a 29 s POST, then 29 s polls; before, 89 s.
+      slowFetch(
+        (url) => (url.includes("/jobs/") ? { status: "running" } : { job_id: "j1" }),
+        () => 29_000,
+      );
+      const planBegan = Date.now();
+      let planDoneAt = 0;
+      const q = call("plan_lesson_path", { submission_id: "s1" }).then((r) => {
+        planDoneAt = Date.now();
+        return r;
+      });
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(JSON.parse(textOf(await q)).status).toBe("pending");
+      expect(planDoneAt - planBegan).toBeLessThanOrEqual(40_000);
+
+      // A planner POST slower than the whole budget still answers in time.
+      slowFetch(() => ({ job_id: "j2" }), () => 50_000);
+      const slowBegan = Date.now();
+      let slowDoneAt = 0;
+      const r = call("plan_lesson_path", { submission_id: "s1" }).then((res) => {
+        slowDoneAt = Date.now();
+        return res;
+      });
+      await vi.advanceTimersByTimeAsync(60_000);
+      const slow = JSON.parse(textOf(await r));
+      expect(slow.status).toBe("pending");
+      expect(slow.message).toContain("get_lesson_path");
+      expect(slowDoneAt - slowBegan).toBeLessThanOrEqual(40_000);
     } finally {
       vi.useRealTimers();
     }
@@ -2234,35 +2346,6 @@ describe("lesson writer tools", () => {
     expect(textOf(result)).toContain("does not exist");
   });
 
-  // The deprecated aliases share the handler instance, so this proves the pair
-  // cannot diverge in behaviour, not merely in description.
-  it("the deprecated aliases reach the same endpoints as the new names", async () => {
-    mockFetch(jsonResponse({ status: "ready" }));
-    await call("get_guided_path", { submission_id: "abc/1" });
-    expect(lastUrl).toBe("https://api.test/api/v1/submissions/abc%2F1/guided");
-
-    mockFetch(jsonResponse({ section_index: 1 }));
-    await call("get_guided_writer_brief", {
-      submission_id: "abc/1",
-      pack: "dialogue",
-    });
-    expect(lastUrl).toBe(
-      "https://api.test/api/v1/submissions/abc%2F1/guided/brief?pack=dialogue",
-    );
-
-    const document = { format: "lesson.v1", blocks: [] };
-    mockFetch(jsonResponse({ lesson_id: "l9" }, 201));
-    await call("submit_guided_lesson", {
-      submission_id: "abc/1",
-      section_index: 3,
-      document,
-    });
-    expect(lastUrl).toBe(
-      "https://api.test/api/v1/submissions/abc%2F1/guided/sections/3/lesson",
-    );
-    expect(JSON.parse(String(lastInit.body))).toEqual({ document });
-  });
-
   it("submit_lesson_section surfaces every invalid_document error legibly", async () => {
     // The 422 lists EVERY problem at once; each must be readable (code +
     // message + locator), never collapsed to "[object Object]".
@@ -2394,9 +2477,17 @@ describe("the creator credit", () => {
       ],
       credit,
     };
-    mockFetch(jsonResponse(body));
-    const result = await call("get_transcript", { submission_id: "s1" });
-    expect(JSON.parse(textOf(result))).toEqual(body);
+    mockFetchEach((url) =>
+      jsonResponse(url.includes("from_sentence=601") ? { ...body, sentences: [] } : body),
+    );
+    const compact = JSON.parse(textOf(await call("get_transcript", { submission_id: "s1" })));
+    expect(compact.credit).toEqual(credit);
+    expect(compact.sentences[0].source_url).toBe(body.sentences[0]!.source_url);
+    const full = JSON.parse(
+      textOf(await call("get_transcript", { submission_id: "s1", detail: "full" })),
+    );
+    expect(full.credit).toEqual(credit);
+    expect(full.sentences).toEqual(body.sentences);
   });
 
   it("search_examples passes each hit's credit, with its moment, through", async () => {
@@ -2485,5 +2576,271 @@ describe("the creator credit", () => {
     expect(body).toContain("`credit.text`, linked to that sentence's `source_url`");
     expect(body).toContain("links its own\n     `credit.moment.url` first");
     expect(body).toContain("`youtube_embed_only`");
+  });
+});
+
+describe("keeping up with the API's refusals and new fields", () => {
+  const card = {
+    kind: "word",
+    submission_id: "s1",
+    headword: "die Landschaft",
+    translation: "the landscape",
+    sentence_position: 4,
+    focus_span: "Landschaft",
+  };
+
+  it("add_card sends expected_versions when changing a stored card", async () => {
+    mockFetch(jsonResponse({ created: false, card_ids: [12, 13], versions: [4, 2] }));
+    await call("add_card", { ...card, expected_versions: { "12": 3, "13": 1 } });
+    const body = JSON.parse(String(lastInit.body));
+    expect(body.format).toBe("card.v1");
+    expect(body.expected_versions).toEqual({ "12": 3, "13": 1 });
+  });
+
+  it("add_card leaves expected_versions out of a new card's body", async () => {
+    mockFetch(jsonResponse({ created: true, card_ids: [20, 21], versions: [0, 0] }));
+    await call("add_card", card);
+    expect(JSON.parse(String(lastInit.body))).not.toHaveProperty("expected_versions");
+  });
+
+  it("add_card refuses a malformed expected_versions before any request", () => {
+    expect(() => z.object(tools.get("add_card")!.schema).parse({
+      ...card,
+      expected_versions: { abc: 1 },
+    })).toThrow();
+  });
+
+  it("add_card no longer promises that a resend updates the card", () => {
+    const d = tools.get("add_card")!.description;
+    expect(d).not.toContain("updates the card in place");
+    expect(d).toContain("expected_versions");
+    expect(d).toContain("409 stale_card");
+  });
+
+  it("explains a 409 stale_card with the stored versions from X-Card-Versions", async () => {
+    mockFetch(
+      jsonResponse({ detail: "The card changed.", code: "stale_card" }, 409, {
+        "x-card-versions": "12=3,13=1",
+      }),
+    );
+    const text = textOf(await call("add_card", card));
+    expect(text).toContain("expected_versions");
+    expect(text).toContain("stored now: 12=3,13=1");
+  });
+
+  it("explains a 403 not_in_plan as the plan, never as a missing scope", async () => {
+    mockFetch(
+      jsonResponse({ detail: "This is not part of your plan.", code: "not_in_plan" }, 403, {
+        "x-plan-feature": "auto_lessons",
+      }),
+    );
+    const result = await call("save_lesson", {
+      title: "T",
+      document: { format: "lesson.v1" },
+    });
+    expect(result.isError).toBe(true);
+    const text = textOf(result);
+    expect(text).toContain("plan feature 'auto_lessons'");
+    expect(text).toContain("a new token will not help");
+    expect(text).not.toContain("Mint a new token");
+  });
+
+  it("put_lesson_translation sends source_fingerprint and replace_edited", async () => {
+    mockFetch(jsonResponse({ lesson_id: "ed-1", replaced: true, unknown_lemmas: [] }));
+    const fp = "a".repeat(64);
+    await call("put_lesson_translation", {
+      lesson_id: "l1",
+      language: "fr",
+      base_version: "v1",
+      source_fingerprint: fp,
+      replace_edited: true,
+      units: [{ path: "title", text: "Titre" }],
+    });
+    expect(JSON.parse(String(lastInit.body))).toEqual({
+      base_version: "v1",
+      source_fingerprint: fp,
+      replace_edited: true,
+      units: [{ path: "title", text: "Titre" }],
+    });
+  });
+
+  it("put_lesson_translation refuses a fingerprint that is not 64 hex characters", () => {
+    expect(() => z.object(tools.get("put_lesson_translation")!.schema).parse({
+      lesson_id: "l1",
+      language: "fr",
+      base_version: "v1",
+      source_fingerprint: "abc",
+      units: [{ path: "title", text: "Titre" }],
+    })).toThrow();
+  });
+
+  it.each([
+    ["source_fingerprint_required", 400, "pass its source_fingerprint"],
+    ["stale_source", 409, "re-translate the units"],
+    ["translated_copy_edited", 409, "Ask the user before replacing"],
+  ])("explains %s", async (code, status, hint) => {
+    mockFetch(jsonResponse({ detail: "Refused.", code }, status));
+    const text = textOf(
+      await call("put_lesson_translation", {
+        lesson_id: "l1",
+        language: "fr",
+        base_version: "v1",
+        units: [{ path: "title", text: "Titre" }],
+      }),
+    );
+    expect(text).toContain(hint);
+  });
+});
+
+describe("get_transcript pages", () => {
+  it("caps the first fetch, then asks for the rest of a time window with the window kept", async () => {
+    mockFetchEach(() => jsonResponse({ transcript_state: "ready", total_sentences: 0, sentences: [] }));
+    await call("get_transcript", { submission_id: "s1" });
+    expect(allUrls.length).toBe(1);
+    expect(allUrls[0]).toContain("to_sentence=600");
+    mockFetchEach(() => jsonResponse({ transcript_state: "ready", total_sentences: 0, sentences: [] }));
+    await call("get_transcript", { submission_id: "s1", from_time: 60, to_time: 120 });
+    expect(allUrls.length).toBe(2);
+    expect(allUrls[0]).toContain("to_sentence=600");
+    expect(allUrls[1]).toContain("from_sentence=601");
+    expect(allUrls[1]).not.toContain("to_sentence");
+    for (const url of allUrls) {
+      expect(url).toContain("from_time=60");
+      expect(url).toContain("to_time=120");
+    }
+  });
+
+  it("answers in compact JSON with the paging fields", async () => {
+    mockFetch(
+      jsonResponse({
+        submission_id: "s1",
+        transcript_state: "ready",
+        total_sentences: 2,
+        sentences: [
+          { position: 1, text: "Hallo.", translation: "Hello.", start: 0.2, end: 1.1, lang: "de", sentence_id: "a", display: "Hallo." },
+          { position: 2, text: "Tschüss.", translation: "Bye.", start: 1.2, end: 2, lang: "de", sentence_id: "b", display: "Tschüss." },
+        ],
+      }),
+    );
+    const text = textOf(await call("get_transcript", { submission_id: "s1" }));
+    expect(text).not.toContain("\n");
+    const page = JSON.parse(text);
+    expect(page.next_from_sentence).toBeNull();
+    expect(page.returned).toEqual({ from_sentence: 1, to_sentence: 2, count: 2 });
+    expect(page.sentences[0]).not.toHaveProperty("sentence_id");
+  });
+
+  it("tells the annotation tools' user to ask for detail='full'", () => {
+    expect(tools.get("get_transcript")!.description).toContain("detail='full'");
+  });
+});
+
+describe("study record, uploads and lesson helpers", () => {
+  it("get_study_stats reads /stats/overview", async () => {
+    mockFetch(jsonResponse({ day_start_hour: 4, streak: { current: 3 } }));
+    const result = await call("get_study_stats", {});
+    expect(lastUrl).toBe("https://api.test/api/v1/stats/overview");
+    expect(JSON.parse(textOf(result)).streak.current).toBe(3);
+  });
+
+  it("get_submission_status reads the episode's status", async () => {
+    mockFetch(jsonResponse({ submission_id: "s/1", status: "processing", progress: 40 }));
+    await call("get_submission_status", { submission_id: "s/1" });
+    expect(lastUrl).toBe("https://api.test/api/v1/submissions/s%2F1/status");
+  });
+
+  it("list_collections reads /collections", async () => {
+    mockFetch(jsonResponse({ collections: [] }));
+    await call("list_collections", {});
+    expect(lastUrl).toBe("https://api.test/api/v1/collections");
+  });
+
+  it("resolve_audio POSTs the quotes in order", async () => {
+    mockFetch(jsonResponse({ spans: [{ start: 1.2, end: 3.4 }] }));
+    await call("resolve_audio", {
+      submission_id: "s1",
+      spans: [{ quote: "guten Morgen", near_position: 3 }],
+    });
+    expect(lastUrl).toBe("https://api.test/api/v1/lessons/resolve-audio");
+    expect(lastInit.method).toBe("POST");
+    expect(JSON.parse(String(lastInit.body))).toEqual({
+      submission_id: "s1",
+      spans: [{ quote: "guten Morgen", near_position: 3 }],
+    });
+  });
+
+  it("get_lesson_view_url reads the lesson's view link", async () => {
+    mockFetch(jsonResponse({ url: "https://r2/x", expires_in: 600 }));
+    await call("get_lesson_view_url", { lesson_id: "l1" });
+    expect(lastUrl).toBe("https://api.test/api/v1/lessons/l1/view-url");
+  });
+
+  it("upload_episode sends the file and the settings as multipart, with a stable key", async () => {
+    const file = path.join(clipDir, "episode.mp3");
+    await fs.writeFile(file, Buffer.from("ID3 not really audio"));
+    mockFetch(jsonResponse({ submission_id: "new-1", status: "queued" }, 201));
+    const args = {
+      file_path: file,
+      native_language: "EN",
+      level: "B1",
+      level_chosen: true,
+      collection: "my-channel",
+    };
+    const result = await call("upload_episode", args);
+    expect(result.isError).toBeFalsy();
+    expect(lastUrl).toBe("https://api.test/api/v1/submissions");
+    expect(lastInit.method).toBe("POST");
+    const form = lastInit.body as FormData;
+    expect(form.get("native_language")).toBe("en");
+    expect(form.get("level")).toBe("B1");
+    expect(form.get("level_chosen")).toBe("true");
+    expect(form.get("collection")).toBe("my-channel");
+    expect(form.has("notify")).toBe(false);
+    const audio = form.get("audio") as File;
+    expect(audio.name).toBe("episode.mp3");
+    expect(audio.type).toBe("audio/mpeg");
+    expect(await audio.text()).toBe("ID3 not really audio");
+    const key = (lastInit.headers as Record<string, string>)["Idempotency-Key"]!;
+    expect(key).toMatch(/^[A-Za-z0-9_-]{16,64}$/);
+
+    // The same file and settings again: the same key, so the server returns
+    // the first upload rather than processing (and charging) a second.
+    mockFetch(jsonResponse({ submission_id: "new-1", status: "queued" }, 201));
+    await call("upload_episode", args);
+    expect((lastInit.headers as Record<string, string>)["Idempotency-Key"]).toBe(key);
+  });
+
+  it("a different setting or a changed file makes a different upload key", () => {
+    const base = uploadKey("/a/ep.mp3", 100, 1_700_000_000_000, { level: "B1" });
+    expect(uploadKey("/a/ep.mp3", 100, 1_700_000_000_000, { level: "B2" })).not.toBe(base);
+    expect(uploadKey("/a/ep.mp3", 101, 1_700_000_000_000, { level: "B1" })).not.toBe(base);
+    expect(uploadKey("/a/ep.mp3", 100, 1_700_000_001_000, { level: "B1" })).not.toBe(base);
+    // A setting left out and its default sent give the same key.
+    const bare = uploadKey("/a/ep.mp3", 100, 1_700_000_000_000, { native_language: "en" });
+    expect(
+      uploadKey("/a/ep.mp3", 100, 1_700_000_000_000, {
+        native_language: "en",
+        learning_language: "auto",
+        level: "A2",
+        level_chosen: "false",
+        title: "ep.mp3",
+        notify: "false",
+        enrichment_mode: "server",
+        lesson_production: "none",
+      }),
+    ).toBe(bare);
+    expect(
+      uploadKey("/a/ep.mp3", 100, 1_700_000_000_000, { native_language: "en", notify: "true" }),
+    ).not.toBe(bare);
+  });
+
+  it("upload_episode refuses a path that is not a file, before any request", async () => {
+    mockFetchReject(new Error("must not fetch"));
+    const result = await call("upload_episode", {
+      file_path: path.join(clipDir, "missing.mp3"),
+      native_language: "en",
+    });
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toContain("No file at");
   });
 });

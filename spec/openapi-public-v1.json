@@ -2,8 +2,8 @@
   "openapi": "3.1.0",
   "info": {
     "title": "LingoChunk Public API",
-    "description": "The LingoChunk public API. Read your FSRS-graded vocabulary, look words up, browse your library, pull sliced transcripts and native audio, search your listening history, and cut audio clips.\n\nWrite, too: upload audio recordings (or video files, ingested for their audio track) for processing (optionally publishing them into a collection you own), add vocabulary and custom cards to your decks, export a deck to Anki, and save a generated HTML lesson to your library.\n\nAuthenticate with a personal access token created in your account settings: send it as `Authorization: Bearer lcp_...`. Each endpoint requires a scope, granted to the token at creation.",
-    "version": "1.9"
+    "description": "The LingoChunk public API. Read your FSRS-graded vocabulary, look words up, browse your library, pull sliced transcripts and native audio, search your listening history, and cut audio clips.\n\nSee your own study record too: the streak, the daily goal, today's minutes and the lifetime totals.\n\nWrite, too: upload audio recordings (or video files, ingested for their audio track) for processing (optionally publishing them into a collection you own), add vocabulary and custom cards to your decks, export a deck to Anki, and save a generated HTML lesson to your library.\n\nAuthenticate with a personal access token: send it as `Authorization: Bearer lcp_...`. A token is made when you connect an app (the browser extension, or an MCP client that signs in with your account); an admin can also create one in Settings, Connected apps. Each endpoint requires a scope, granted to the token at creation.",
+    "version": "1.11"
   },
   "servers": [
     {
@@ -341,7 +341,7 @@
           "public-v1"
         ],
         "summary": "List Library",
-        "description": "List READY submissions in the learner's library (own + followed/member\ncollections), newest first.\n\nKeyset-paginated on (created_at, id): pass the previous page's\n``next_cursor`` to fetch the next page (same convention as ``/vocab``).\n\n**Requires scope:** `content:read`",
+        "description": "List READY submissions in the learner's library (own, followed/member\ncollections, and episodes the learner studied), newest first.\n\nKeyset-paginated on (created_at, id): pass the previous page's\n``next_cursor`` to fetch the next page (same convention as ``/vocab``).\n\n**Requires scope:** `content:read`",
         "operationId": "list_library_api_v1_library_get",
         "parameters": [
           {
@@ -1054,6 +1054,69 @@
         ]
       }
     },
+    "/api/v1/stats/overview": {
+      "get": {
+        "tags": [
+          "public-v1"
+        ],
+        "summary": "Get Stats Overview",
+        "description": "The token holder's own study record: today, the streak and the totals.\n\nThe same body the learner's own Progress sheet is drawn from, built by the\nsame function, so a client and the app can never disagree about whether a\nday is done.\n\nThe subject is the token's user and nothing else: this endpoint takes no\nuser id, in the path, the query or anywhere else, so a token can only ever\nread the stats of the account it belongs to.\n\nA day turns over at ``day_start_hour`` local time (4 am), not midnight, so\na late-night session belongs to the day the learner thinks they are in.\n``days`` is a fixed-length window ending today, with untouched days filled\nas zero, so it can be drawn as a calendar without any gap-filling.\n\n``timezone`` is always null here. Every date in the body is already in the\nlearner's own zone, so a client loses nothing, and the zone itself is a\nlocation they gave us for scheduling rather than something a token grants.\n\n**Requires scope:** `stats:read`",
+        "operationId": "get_stats_overview_api_v1_stats_overview_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StudyStatsV1"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid API token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorV1"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the scope this endpoint requires",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorV1"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limit exceeded. The `Retry-After` response header gives the number of seconds to wait.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorV1"
+                }
+              }
+            }
+          }
+        },
+        "x-required-scopes": [
+          "stats:read"
+        ]
+      }
+    },
     "/api/v1/decks": {
       "get": {
         "tags": [
@@ -1126,7 +1189,7 @@
           "public-v1"
         ],
         "summary": "Add Card",
-        "description": "Add a card to the learner's study deck. The new card enters review as\n'new'; existing cards are left untouched. 409 when an identical card already\nexists (legacy bodies). Bodies with ``format: \"card.v1\"`` take the\ndeclarative card.v1 path: verified transcript anchors, server-derived\nhighlight/blur and native-audio clip, idempotent upsert, and a\n``problems`` list reporting anything that was degraded.\n\n**Requires scope:** `cards:write`",
+        "description": "Add a card to the learner's study deck. The new card enters review as\n'new'; existing cards are left untouched. 409 when an identical card already\nexists (legacy bodies). Bodies with ``format: \"card.v1\"`` take the\ndeclarative card.v1 path: verified transcript anchors, server-derived\nhighlight/blur and native-audio clip, and a ``problems`` list reporting\nanything that was degraded. Resending the same card.v1 content changes\nnothing; changing a card that exists needs ``expected_versions`` naming\nit at its current version, else 409 ``stale_card`` with the stored rows\nin the ``X-Card-Versions`` header.\n\n**Requires scope:** `cards:write`",
         "operationId": "add_card_api_v1_cards_post",
         "requestBody": {
           "content": {
@@ -1179,6 +1242,14 @@
           },
           "409": {
             "description": "Conflict; the ErrorV1 `code` names the case",
+            "headers": {
+              "X-Card-Versions": {
+                "description": "With code stale_card: the stored rows on the card.v1 headword as comma-separated id=version pairs (for example 12=3,13=1), to resend as expected_versions. Absent when the headword has no rows.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -1292,7 +1363,7 @@
             }
           },
           "503": {
-            "description": "The export could not be queued on this server",
+            "description": "The export could not be queued on this server, or the storage could not be reached just now (try again after Retry-After seconds; the cached export is kept)",
             "content": {
               "application/json": {
                 "schema": {
@@ -1395,6 +1466,16 @@
               }
             }
           },
+          "503": {
+            "description": "The storage could not be reached just now: try again after Retry-After seconds (the cached export is kept)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorV1"
+                }
+              }
+            }
+          },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -1455,7 +1536,7 @@
           "public-v1"
         ],
         "summary": "Create Lesson",
-        "description": "Save a lesson to the learner's library: either a self-contained HTML\nfile (stored in object storage, only ever served via a presigned URL,\nnever from the app origin) or a structured lesson.v1 document (validated\nagainst its source submission and rendered natively in the app).\n\n**Requires scope:** `lessons:write`",
+        "description": "Save a lesson to the learner's library: either a self-contained HTML\nfile (stored in object storage, only ever served via a presigned URL,\nnever from the app origin) or a structured lesson.v1 document (validated\nagainst its source submission and rendered natively in the app). 403\n``not_in_plan`` when the plan does not include authoring lessons.\n\n**Requires scope:** `lessons:write`",
         "operationId": "create_lesson_api_v1_lessons_post",
         "requestBody": {
           "required": true,
@@ -1683,7 +1764,7 @@
           "public-v1"
         ],
         "summary": "Validate Lesson",
-        "description": "Dry-run validate a lesson.v1 document WITHOUT saving it.\n\nReturns 200 with ``{valid, errors, unknown_lemmas}`` and reports EVERY\nfailing category at once - schema violations (one entry per pydantic error,\nwith a dotted ``loc``) and reference/gate violations (the same stable codes\nthe save route raises: youtube_disabled, unknown_positions,\nposition_outside_slice, audio_outside_episode, audio_outside_slice,\ndialogue_mismatch, order_mismatch) - so an agent can fix a whole document in\none pass instead of burning save -> 400 -> fix cycles that only surface the\nfirst problem.\n\nRuns no persistence and consumes no lesson-cap budget (so it succeeds even\nat the cap). The transcript queries it runs are bounded by the standard\nper-token / per-user surface rate limits; it deliberately does NOT consume\nthe save route's storage-spam write limiter, since it stores nothing and is\nmeant to be called repeatedly before a single save.\n\n404 if the source submission is not accessible; 400 for a body that is not a\nlesson.v1 ``document`` (e.g. the legacy ``html`` save variant); 413 for a\ndocument past the size cap.\n\n**Requires scope:** `lessons:write`",
+        "description": "Dry-run validate a lesson.v1 document WITHOUT saving it.\n\nReturns 200 with ``{valid, errors, unknown_lemmas}`` and reports EVERY\nfailing category at once - schema violations (one entry per pydantic error,\nwith a dotted ``loc``) and reference/gate violations (the same stable codes\nthe save route raises: youtube_disabled, unknown_positions,\nposition_outside_slice, audio_outside_episode, audio_outside_slice,\ndialogue_mismatch, order_mismatch, exercise_sentence_reference) - so an\nagent can fix a whole document in one pass instead of burning\nsave -> 400 -> fix cycles that only surface the first problem.\n\nRuns no persistence and consumes no lesson-cap budget (so it succeeds even\nat the cap). The transcript queries it runs are bounded by the standard\nper-token / per-user surface rate limits; it deliberately does NOT consume\nthe save route's storage-spam write limiter, since it stores nothing and is\nmeant to be called repeatedly before a single save.\n\n404 if the source submission is not accessible; 400 for a body that is not a\nlesson.v1 ``document`` (e.g. the legacy ``html`` save variant); 413 for a\ndocument past the size cap.\n\n**Requires scope:** `lessons:write`",
         "operationId": "validate_lesson_api_v1_lessons_validate_post",
         "requestBody": {
           "content": {
@@ -1889,7 +1970,7 @@
           "public-v1"
         ],
         "summary": "Get Lesson Document Route",
-        "description": "Read back a native lesson.v1 document (404 for HTML lessons, which have\nno document). Closes the loop for agents: read the document, revise it, and\nPUT it back to the same lesson. Without this route an agent could save and\nlist lessons but never see what it (or an earlier session) wrote.\n\nReadable by the owner, and by a viewer of the source submission when the\nlesson is published (visibility='public') or is a section lesson of a\nshared guided path — the same rule as the in-app reads, so a shared path's\n``lesson_id``s from the guided GET are fetchable here. Editing (the PUT)\nstays owner-only.\n\nThe ``X-Lesson-Version`` response header carries the lesson's\noptimistic-concurrency token; echo it verbatim as the update's\n``base_version`` so a concurrent edit is rejected (409 ``stale_document``)\ninstead of silently overwritten.\n\n**Requires scope:** `lessons:write`",
+        "description": "Read back a native lesson.v1 document (404 for HTML lessons, which have\nno document). Closes the loop for agents: read the document, revise it, and\nPUT it back to the same lesson. Without this route an agent could save and\nlist lessons but never see what it (or an earlier session) wrote.\n\nReadable by the owner, and by a viewer of the source submission when the\nlesson is published (visibility='public') or is a section lesson of a\nshared guided path, the same rule as the in-app reads, so a shared path's\n``lesson_id``s from the guided GET are fetchable here. Editing (the PUT)\nstays owner-only.\n\nThe ``X-Lesson-Version`` response header carries the lesson's\noptimistic-concurrency token; echo it verbatim as the update's\n``base_version`` so a concurrent edit is rejected (409 ``stale_document``)\ninstead of silently overwritten.\n\n**Requires scope:** `lessons:write`",
         "operationId": "get_lesson_document_route_api_v1_lessons__lesson_id__document_get",
         "parameters": [
           {
@@ -1981,7 +2062,7 @@
           "public-v1"
         ],
         "summary": "Update Lesson Document Route",
-        "description": "Replace a native lesson.v1 document in place (owner only).\n\nThe full replacement document is validated exactly like a save (schema +\nreferences against the source submission) and overwrites the stored\nobject; the lesson keeps its id, visibility, course and creation time.\nThe document must keep its original ``source.submission_id`` (400\n``submission_mismatch`` otherwise) - a lesson on a different episode is a\nnew lesson. 409 ``lesson_not_document`` for HTML lessons, which have no\ndocument to edit.\n\nPass ``base_version`` (the ``X-Lesson-Version`` token this edit is based\non, echoed verbatim) to reject a concurrent edit with 409\n``stale_document`` instead of overwriting it; the response's\n``X-Lesson-Version`` header carries the NEW token for chained edits.\n\n**Requires scope:** `lessons:write`",
+        "description": "Replace a native lesson.v1 document in place (owner only).\n\nThe full replacement document is validated exactly like a save (schema +\nreferences against the source submission) and overwrites the stored\nobject; the lesson keeps its id, visibility, course and creation time.\nThe document must keep its original ``source.submission_id`` (400\n``submission_mismatch`` otherwise) - a lesson on a different episode is a\nnew lesson. 409 ``lesson_not_document`` for HTML lessons, which have no\ndocument to edit.\n\nPass ``base_version`` (the ``X-Lesson-Version`` token this edit is based\non, echoed verbatim) to reject a concurrent edit with 409\n``stale_document`` instead of overwriting it; the response's\n``X-Lesson-Version`` header carries the NEW token for chained edits.\n403 ``not_in_plan`` when the plan does not include authoring lessons\n(asked after the owner check, so a stranger still gets the 404).\n\n**Requires scope:** `lessons:write`",
         "operationId": "update_lesson_document_route_api_v1_lessons__lesson_id__document_put",
         "parameters": [
           {
@@ -2527,18 +2608,28 @@
           "public-v1"
         ],
         "summary": "Create Submission",
-        "description": "Upload a recording and queue it for processing (transcription,\nchunking, vocabulary enrichment). Accepts any audio format ffmpeg can\ndecode, including the ``audio/webm`` (Opus) files that MediaRecorder\nproduces. A video container (MP4, MOV, MKV and similar) is accepted too\nand ingested for its audio track; the video itself is not stored, so the\nfile must carry a soundtrack. Poll ``/v1/submissions/{id}/status`` until\n``ready``.\n\nUploads count against your plan's daily-submission and monthly audio\nquotas, and the file must be within your plan's size and duration caps.\n\nSet ``enrichment_mode=agent`` (plan feature ``byo_enrichment``) to skip the\ninternal AI enrichment entirely and finish the lesson yourself: the\nsubmission still becomes ``ready``, with tokens but no meanings, and you\nsupply those through ``PUT /v1/submissions/{id}/translations/{language}``\ntargeting the submission's OWN translation language, then ``commit``.\n\n**Requires scope:** `submissions:write`",
+        "description": "Upload a recording and queue it for processing (transcription,\nchunking, vocabulary enrichment). Accepts any audio format ffmpeg can\ndecode, including the ``audio/webm`` (Opus) files that MediaRecorder\nproduces. A video container (MP4, MOV, MKV and similar) is accepted too\nand ingested for its audio track; the video itself is not stored, so the\nfile must carry a soundtrack. Poll ``/v1/submissions/{id}/status`` until\n``ready``.\n\nUploads count against your plan's daily-submission and monthly audio\nquotas, and the file must be within your plan's size and duration caps.\n\nSet ``enrichment_mode=agent`` (plan feature ``byo_enrichment``) to skip the\ninternal AI enrichment entirely and finish the lesson yourself: the\nsubmission still becomes ``ready``, with tokens but no meanings, and you\nsupply those through ``PUT /v1/submissions/{id}/translations/{language}``\ntargeting the submission's OWN translation language, then ``commit``.\n\nSend an ``Idempotency-Key`` (one per upload, the same on every retry of\nit) to make a retry safe: a repeat answers with the first answer and is\nnever charged again; a repeat while the first is still running is 409\n``add_in_progress``.\n\n**Requires scope:** `submissions:write`",
         "operationId": "create_submission_api_v1_submissions_post",
-        "requestBody": {
-          "content": {
-            "multipart/form-data": {
-              "schema": {
-                "$ref": "#/components/schemas/Body_create_submission_api_v1_submissions_post"
-              }
-            }
-          },
-          "required": true
-        },
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "One key per add, the same on every resend of it (16 to 64 letters, digits, '-' or '_'). A repeat answers with the first answer; a repeat while the first is in flight is 409 add_in_progress. Kept for a day.",
+              "title": "Idempotency-Key"
+            },
+            "description": "One key per add, the same on every resend of it (16 to 64 letters, digits, '-' or '_'). A repeat answers with the first answer; a repeat while the first is in flight is 409 add_in_progress. Kept for a day."
+          }
+        ],
         "responses": {
           "201": {
             "description": "Successful Response",
@@ -2562,6 +2653,16 @@
           },
           "404": {
             "description": "Not found or not accessible",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorV1"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict; the ErrorV1 `code` names the case",
             "content": {
               "application/json": {
                 "schema": {
@@ -2641,7 +2742,161 @@
         },
         "x-required-scopes": [
           "submissions:write"
-        ]
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "title": "Body_create_submission_api_v1_submissions_post",
+                "properties": {
+                  "audio": {
+                    "type": "string",
+                    "contentMediaType": "application/octet-stream",
+                    "title": "Audio",
+                    "description": "Audio file (any ffmpeg format). A video container is also accepted and ingested for its audio track; the video itself is not kept."
+                  },
+                  "learning_language": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Language being learned. Omit it, or pass 'auto', to have it identified from the recording; your account's default learning language stands in until then.",
+                    "title": "Learning Language"
+                  },
+                  "native_language": {
+                    "description": "Language for translations",
+                    "title": "Native Language",
+                    "type": "string"
+                  },
+                  "level": {
+                    "default": "A2",
+                    "description": "CEFR level (A1-C2)",
+                    "title": "Level",
+                    "type": "string"
+                  },
+                  "level_chosen": {
+                    "default": "false",
+                    "description": "'true' when `level` is your choice for this recording; otherwise a level equal to your own may be fitted to the content",
+                    "title": "Level Chosen",
+                    "type": "string"
+                  },
+                  "title": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Submission title; defaults to the audio filename",
+                    "title": "Title"
+                  },
+                  "collection": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Slug of a collection you own to publish the submission to",
+                    "title": "Collection"
+                  },
+                  "notify": {
+                    "default": "false",
+                    "description": "'true' to email you when processing finishes (opt-in)",
+                    "title": "Notify",
+                    "type": "string"
+                  },
+                  "enrichment_mode": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "'server' (default) runs the internal AI enrichment. 'agent' runs the lesson bare (transcription, alignment, tokenisation, IPA) and leaves the meanings for you to fill in with your own agent via the translations draft/commit endpoints; requires the byo_enrichment plan feature",
+                    "title": "Enrichment Mode"
+                  },
+                  "lesson_production": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "'none' (default), 'teaser' or 'full': write lessons automatically once processing finishes ('teaser' = the first lesson plus the course plan, 'full' = the whole course). Requires the guided:write AND lessons:write scopes in addition to submissions:write (planning spends server LLM budget and the run creates lessons). Only on deployments with lesson production enabled",
+                    "title": "Lesson Production"
+                  },
+                  "lesson_length": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "'short', 'standard' (default) or 'long': the length preference auto-produced lessons are written to",
+                    "title": "Lesson Length"
+                  },
+                  "lesson_pack": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "The teaching style auto-produced lessons follow. Omit for the default style; a non-default style needs the lesson_pack_choice tier feature (403 otherwise) and the same scopes as lesson_production",
+                    "title": "Lesson Pack"
+                  },
+                  "transcription_backend": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Admin accounts only: the transcription provider for this run. Ignored for every other account, which always gets the service's configured provider",
+                    "title": "Transcription Backend"
+                  },
+                  "transcription_mode": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Admin accounts only: the transcription mode for this run. Ignored for every other account",
+                    "title": "Transcription Mode"
+                  }
+                },
+                "required": [
+                  "audio",
+                  "native_language"
+                ]
+              }
+            }
+          }
+        }
       }
     },
     "/api/v1/submissions/{submission_id}/status": {
@@ -2650,7 +2905,7 @@
           "public-v1"
         ],
         "summary": "Submission Status",
-        "description": "Processing status of one of your submissions. Owner-only — this is the\npoll target after an upload, unlike the content:read endpoints which also\nserve published collection content.\n\n**Requires scope:** `submissions:write`",
+        "description": "Processing status of one of your submissions. Owner-only: this is the\npoll target after an upload, unlike the content:read endpoints which also\nserve published collection content.\n\n**Requires scope:** `submissions:write`",
         "operationId": "submission_status_api_v1_submissions__submission_id__status_get",
         "parameters": [
           {
@@ -2899,7 +3154,7 @@
           "public-v1"
         ],
         "summary": "Add Languages",
-        "description": "Trigger the internal Groq fan-out for target languages. Returns one\njob id per enqueued language (poll /v1/jobs/{job_id}). Leveled\npseudo-codes of THIS lesson's source (e.g. ``en-a2`` on English audio)\nare served internally via the simplify chain; they are skipped with\nreason ``agent_only_target`` only when the lesson itself is monolingual\n(no cross-language pivot to anchor senses on - use the draft flow\nthere). No email is sent.\n\n409 ``enrichment_incomplete`` for a lesson uploaded with\n``enrichment_mode=agent`` that has not been filled in yet: the fan-out\ncopies the lesson's meanings, so it would produce empty siblings.\n\n**Requires scope:** `translations:write`",
+        "description": "Trigger the internal Groq fan-out for target languages. Returns one\njob id per enqueued language (poll /v1/jobs/{job_id}). Leveled\npseudo-codes of THIS lesson's source (e.g. ``en-a2`` on English audio)\nare served internally via the simplify chain; they are skipped with\nreason ``agent_only_target`` only when the lesson itself is monolingual\n(no cross-language pivot to anchor senses on - use the draft flow\nthere). No email is sent. A language that a job queued earlier is still\nadding is skipped with reason ``in_flight`` (poll that job instead), and\nit counts toward the plan's languages-per-lesson limit like a finished\none.\n\n429 past 10 requests per user per hour that queue at least one language\n(the app's own add-languages panel draws on the same allowance); the\n``Retry-After`` header gives the seconds to wait. A request that queues\nnothing costs no allowance.\n\n409 ``enrichment_incomplete`` for a lesson uploaded with\n``enrichment_mode=agent`` that has not been filled in yet: the fan-out\ncopies the lesson's meanings, so it would produce empty siblings.\n\n**Requires scope:** `translations:write`",
         "operationId": "add_languages_api_v1_submissions__submission_id__languages_post",
         "parameters": [
           {
@@ -3716,7 +3971,7 @@
           "public-v1"
         ],
         "summary": "Create or machine-replace the lesson's edition on the sibling",
-        "description": "Create (or machine-replace) the edition of an owned lesson on the\ntarget language's sibling submission, in one request. The unit map must\ncover the translation source exactly; ``base_version`` must match the\nmaster's current version token. The edition inherits the master's\nvisibility (a public master mints a public edition immediately). A\nhand-edited edition is never overwritten (409 translated_copy_edited);\nguided parts must use the guided section flow (409 guided_part).\n\n**Requires scope:** `translations:write`",
+        "description": "Create (or machine-replace) the edition of an owned lesson on the\ntarget language's sibling submission, in one request. The unit map must\ncover the translation source exactly; ``base_version`` must match the\nmaster's current version token and ``source_fingerprint`` (required for\na course lesson) the master's current content (409 stale_source), both\nchecked before anything is written. The edition inherits the master's\nvisibility (a public master mints a public edition immediately). A\nhand-edited edition is not overwritten (409 translated_copy_edited)\nunless the body says ``replace_edited`` (the owner's explicit choice: the\nhand edit is lost and the edition is machine-replaceable again); guided\nparts must use the guided section flow (409 guided_part). An\nedition is a lesson written by token, so it is authoring: 403\n``not_in_plan`` without ``auto_lessons``, as for ``POST /v1/lessons``.\n\n**Requires scope:** `translations:write`",
         "operationId": "put_lesson_translation_api_v1_lessons__lesson_id__translations__language__put",
         "parameters": [
           {
@@ -3789,6 +4044,16 @@
               }
             }
           },
+          "403": {
+            "description": "The token lacks the scope this endpoint requires, or the plan does not include it (`not_in_plan`; the key that would open it is in the `X-Plan-Feature` header)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorV1"
+                }
+              }
+            }
+          },
           "422": {
             "description": "Edition failed validation",
             "content": {
@@ -3801,16 +4066,6 @@
           },
           "401": {
             "description": "Missing or invalid API token",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorV1"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "The token lacks the scope this endpoint requires",
             "content": {
               "application/json": {
                 "schema": {
@@ -3974,7 +4229,7 @@
           "public-v1"
         ],
         "summary": "Mint the sibling's guided plan from the master's, translated",
-        "description": "Mint the sibling submission's guided plan from the owned master's:\nstructure copied verbatim, meta text translated, section lesson links\ncleared, status ready. Never overwrites an existing sibling plan (409\nsibling_plan_exists); ``base_version`` must match the master plan's\nversion token (409 stale_plan after a replan).\n\n**Requires scope:** `translations:write`",
+        "description": "Mint the sibling submission's guided plan from the owned master's:\nstructure copied verbatim, meta text translated, section lesson links\ncleared, status ready. Never overwrites an existing sibling plan (409\nsibling_plan_exists); ``base_version`` must match the master plan's\nversion token (409 stale_plan after a replan). 403 ``not_in_plan``\nwithout ``auto_lessons``, like every authoring write.\n\n**Requires scope:** `translations:write`",
         "operationId": "put_guided_plan_translation_api_v1_submissions__submission_id__guided_translations__language__put",
         "parameters": [
           {
@@ -4047,6 +4302,16 @@
               }
             }
           },
+          "403": {
+            "description": "The token lacks the scope this endpoint requires, or the plan does not include it (`not_in_plan`; the key that would open it is in the `X-Plan-Feature` header)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorV1"
+                }
+              }
+            }
+          },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -4059,16 +4324,6 @@
           },
           "401": {
             "description": "Missing or invalid API token",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorV1"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "The token lacks the scope this endpoint requires",
             "content": {
               "application/json": {
                 "schema": {
@@ -4107,7 +4362,7 @@
           "public-v1"
         ],
         "summary": "Attach the translated edition of one guided part to the sibling",
-        "description": "Attach the translated edition of one master guided part to the same\nsection of the sibling's plan (any order; the plan must be translated\nfirst). ``base_version`` is the MASTER part's version token. The edition\nis written through the same save path as the writer (private, in the\nsibling's Guided path course, sequenced by study position) under the\nsibling plan's writer claim so concurrent generation cannot\ndouble-write.\n\n**Requires scope:** `translations:write`",
+        "description": "Attach the translated edition of one master guided part to the same\nsection of the sibling's plan (any order; the plan must be translated\nfirst). ``base_version`` is the MASTER part's version token. The edition\nis written through the same save path as the writer (private, in the\nsibling's Guided path course, sequenced by study position) under the\nsibling plan's writer claim so concurrent generation cannot\ndouble-write. 403 ``not_in_plan`` without ``auto_lessons``, like every\nauthoring write.\n\n**Requires scope:** `translations:write`",
         "operationId": "put_guided_section_translation_api_v1_submissions__submission_id__guided_sections__index__translations__language__put",
         "parameters": [
           {
@@ -4189,6 +4444,16 @@
               }
             }
           },
+          "403": {
+            "description": "The token lacks the scope this endpoint requires, or the plan does not include it (`not_in_plan`; the key that would open it is in the `X-Plan-Feature` header)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorV1"
+                }
+              }
+            }
+          },
           "422": {
             "description": "Edition failed validation",
             "content": {
@@ -4201,16 +4466,6 @@
           },
           "401": {
             "description": "Missing or invalid API token",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorV1"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "The token lacks the scope this endpoint requires",
             "content": {
               "application/json": {
                 "schema": {
@@ -4689,7 +4944,7 @@
           "public-v1"
         ],
         "summary": "Plan Guided Path",
-        "description": "Trigger (or re-plan) the stage-1 guided planner for a lesson you own.\n\nEnqueues the same server planner the in-app button does (Gemini spend, inside\nthe global daily cap and your per-user guided budget) and returns a job id to\npoll via ``/v1/jobs/{job_id}``. 409 ``plan_in_progress`` / ``plan_ready``\nwhen a plan is already running or ready (a failed plan may be re-planned);\n422 ``submission_too_long`` past the length cap. No lesson is written here -\nthat is a separate step.\n\n**Requires scope:** `guided:write`",
+        "description": "Trigger (or re-plan) the stage-1 guided planner for a lesson you own.\n\nEnqueues the same server planner the in-app button does (Gemini spend, inside\nthe global daily cap and your per-user guided budget) and returns a job id to\npoll via ``/v1/jobs/{job_id}``. 409 ``plan_in_progress`` / ``plan_ready``\nwhen a plan is already running or ready (a failed plan may be re-planned);\n422 ``submission_too_long`` past the length cap; 403 ``not_in_plan`` when\nthe plan does not include lessons written from your own recordings (the\n``auto_lessons`` key, named in the ``X-Plan-Feature`` header). No lesson is\nwritten here - that is a separate step.\n\n**Requires scope:** `guided:write`",
         "operationId": "plan_guided_path_api_v1_submissions__submission_id__guided_plan_post",
         "parameters": [
           {
@@ -4715,6 +4970,16 @@
           },
           "404": {
             "description": "Not found, not owned, or the flag is off",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorV1"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the scope this endpoint requires, or the plan does not include it (`not_in_plan`; the key that would open it is in the `X-Plan-Feature` header)",
             "content": {
               "application/json": {
                 "schema": {
@@ -4763,16 +5028,6 @@
               }
             }
           },
-          "403": {
-            "description": "The token lacks the scope this endpoint requires",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorV1"
-                }
-              }
-            }
-          },
           "429": {
             "description": "Rate limit exceeded. The `Retry-After` response header gives the number of seconds to wait.",
             "headers": {
@@ -4803,7 +5058,7 @@
           "public-v1"
         ],
         "summary": "Get Guided Path",
-        "description": "Read the guided path of a lesson you own or may view: plan status,\nstudy-order sections (title, summary, bounds, the generated lesson id +\nfocus, and your completion), the section currently generating, and the most\nrecent writer failure still awaiting a retry. ``status`` is ``none`` until a\nplan is requested. Collection viewers (the same visibility rule as the\nepisode itself) get a ``read_only`` projection of a READY path — their own\ncompletions, the owner's in-flight state blanked; a not-yet-ready path\nreads as ``none``. When ``read_only`` is true, study through the lesson\nreads; the write routes (plan, brief, submit) are owner-only and will 404.\n(The second-wave rail is not part of the public surface.)\n\n**Requires scope:** `guided:read`",
+        "description": "Read the guided path of a lesson you own or may view: plan status,\nstudy-order sections (title, summary, bounds, the generated lesson id +\nfocus, and your completion), the section currently generating, and the most\nrecent writer failure still awaiting a retry. ``status`` is ``none`` until a\nplan is requested. Collection viewers (the same visibility rule as the\nepisode itself) get a ``read_only`` projection of a READY path (their own\ncompletions, the owner's in-flight state blanked); a not-yet-ready path\nreads as ``none``. When ``read_only`` is true, study through the lesson\nreads; the write routes (plan, brief, submit) are owner-only and will 404.\n(The second-wave rail is not part of the public surface.)\n\n**Requires scope:** `guided:read`",
         "operationId": "get_guided_path_api_v1_submissions__submission_id__guided_get",
         "parameters": [
           {
@@ -4951,7 +5206,7 @@
             }
           },
           "403": {
-            "description": "The token lacks the scope this endpoint requires (plain `detail` body), or the requested pack is not available on this account (`pack_admin_only`; every pack other than the default `dialogue` is admin-only here, because a submitted part writes the shared syllabus)",
+            "description": "The token lacks the scope this endpoint requires (plain `detail` body), the requested pack is not available on this account (`pack_admin_only`; every pack other than the default `dialogue` is admin-only here, because a submitted part writes the shared syllabus), or the plan does not include authoring lessons (`not_in_plan`, the key in the `X-Plan-Feature` header; submit only)",
             "content": {
               "application/json": {
                 "schema": {
@@ -5020,7 +5275,7 @@
           "public-v1"
         ],
         "summary": "Submit Guided Lesson",
-        "description": "Submit a composed lesson.v1 document as the guided part for ``index``.\n\n``index`` MUST be the next empty study-order section (get it from the brief);\nany other index 409s ``section_not_next``. The document is re-validated\nagainst that section (positions in-section, dialogue/order verbatim, audio\ninside the section window; youtube blocks rejected) and, if valid, attached\natomically through the same save path the internal writer uses, so a part is\nstored identically whoever wrote it. The server stamps the ``generator``\n(default skill ``mcp-guided``, version the pack version) and fills the\ndocument's server-managed ids.\n\nRaces: 409 ``generation_in_flight`` while the in-app writer holds the slot,\n409 ``section_taken`` if the section gained a lesson since the brief. The\nper-user daily guided limit is shared with the in-app button and charged only\non a successful save. Returns the saved lesson summary plus an\n``unknown_lemmas`` advisory.\n\n**Requires scope:** `guided:write`",
+        "description": "Submit a composed lesson.v1 document as the guided part for ``index``.\n\n``index`` MUST be the next empty study-order section (get it from the brief);\nany other index 409s ``section_not_next``. The document is re-validated\nagainst that section (positions in-section, dialogue/order verbatim, audio\ninside the section window; youtube blocks rejected) and, if valid, attached\natomically through the same save path the internal writer uses, so a part is\nstored identically whoever wrote it. The server stamps the ``generator``\n(default skill ``mcp-guided``, version the pack version) and fills the\ndocument's server-managed ids.\n\nRaces: 409 ``generation_in_flight`` while the in-app writer holds the slot,\n409 ``section_taken`` if the section gained a lesson since the brief. The\nper-user daily guided limit is shared with the in-app button and charged only\non a successful save. Returns the saved lesson summary plus an\n``unknown_lemmas`` advisory. Saving a part is authoring a lesson by token:\n403 ``not_in_plan`` without ``auto_lessons``, as for ``POST /v1/lessons``.\n\n**Requires scope:** `guided:write`",
         "operationId": "submit_guided_lesson_api_v1_submissions__submission_id__guided_sections__index__lesson_post",
         "parameters": [
           {
@@ -5074,7 +5329,7 @@
             }
           },
           "403": {
-            "description": "The token lacks the scope this endpoint requires (plain `detail` body), or the requested pack is not available on this account (`pack_admin_only`; every pack other than the default `dialogue` is admin-only here, because a submitted part writes the shared syllabus)",
+            "description": "The token lacks the scope this endpoint requires (plain `detail` body), the requested pack is not available on this account (`pack_admin_only`; every pack other than the default `dialogue` is admin-only here, because a submitted part writes the shared syllabus), or the plan does not include authoring lessons (`not_in_plan`, the key in the `X-Plan-Feature` header; submit only)",
             "content": {
               "application/json": {
                 "schema": {
@@ -5560,7 +5815,7 @@
           "quote"
         ],
         "title": "AudioSpanQueryV1",
-        "description": "One transcript quote to resolve into a playable audio window.\n\n``quote`` is text copied from the transcript (any stretch — it may start\nmid-sentence and cross sentence boundaries; matching ignores case,\npunctuation and spacing). ``near_position`` names a sentence position\nclose to the quote: it narrows the search window, which both speeds the\nlookup up and enables tolerant (fuzzy) matching for transcripts whose\ntext was edited after transcription. Without it, matching is exact-only\nagainst the whole episode."
+        "description": "One transcript quote to resolve into a playable audio window.\n\n``quote`` is text copied from the transcript (any stretch: it may start\nmid-sentence and cross sentence boundaries; matching ignores case,\npunctuation and spacing). ``near_position`` names a sentence position\nclose to the quote: it narrows the search window, which both speeds the\nlookup up and enables tolerant (fuzzy) matching for transcripts whose\ntext was edited after transcription. Without it, matching is exact-only\nagainst the whole episode."
       },
       "AudioSpanResolvedV1": {
         "properties": {
@@ -5612,7 +5867,7 @@
         },
         "type": "object",
         "title": "AudioSpanResolvedV1",
-        "description": "One resolved window, aligned index-for-index with the request spans.\n\n``error`` is set (and start/end null) when the quote could not be\nlocated confidently: ``no_words`` (the submission has no word-level\ntimestamps) or ``unresolved`` (the quote did not match — check it was\ncopied verbatim, or pass ``near_position``)."
+        "description": "One resolved window, aligned index-for-index with the request spans.\n\n``error`` is set (and start/end null) when the quote could not be\nlocated confidently: ``no_words`` (the submission has no word-level\ntimestamps) or ``unresolved`` (the quote did not match: check it was\ncopied verbatim, or pass ``near_position``)."
       },
       "AudioSpansResolvedV1": {
         "properties": {
@@ -5658,105 +5913,6 @@
         "title": "AudioUrlV1",
         "description": "A short-lived direct URL to the native audio (supports HTTP Range)."
       },
-      "Body_create_submission_api_v1_submissions_post": {
-        "properties": {
-          "audio": {
-            "type": "string",
-            "contentMediaType": "application/octet-stream",
-            "title": "Audio",
-            "description": "Audio file (any ffmpeg format). A video container is also accepted and ingested for its audio track; the video itself is not kept."
-          },
-          "learning_language": {
-            "type": "string",
-            "title": "Learning Language",
-            "description": "Language being learned"
-          },
-          "native_language": {
-            "type": "string",
-            "title": "Native Language",
-            "description": "Language for translations"
-          },
-          "level": {
-            "type": "string",
-            "title": "Level",
-            "description": "CEFR level (A1-C2)",
-            "default": "A2"
-          },
-          "title": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Title",
-            "description": "Submission title; defaults to the audio filename"
-          },
-          "collection": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Collection",
-            "description": "Slug of a collection you own to publish the submission to"
-          },
-          "notify": {
-            "type": "string",
-            "title": "Notify",
-            "description": "'true' to email you when processing finishes (opt-in)",
-            "default": "false"
-          },
-          "enrichment_mode": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Enrichment Mode",
-            "description": "'server' (default) runs the internal AI enrichment. 'agent' runs the lesson bare (transcription, alignment, tokenisation, IPA) and leaves the meanings for you to fill in with your own agent via the translations draft/commit endpoints; requires the byo_enrichment plan feature"
-          },
-          "lesson_production": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Lesson Production",
-            "description": "'none' (default), 'teaser' or 'full': write lessons automatically once processing finishes ('teaser' = the first lesson plus the course plan, 'full' = the whole course). Requires the guided:write AND lessons:write scopes in addition to submissions:write (planning spends server LLM budget and the run creates lessons). Only on deployments with lesson production enabled"
-          },
-          "lesson_length": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Lesson Length",
-            "description": "'short', 'standard' (default) or 'long': the length preference auto-produced lessons are written to"
-          }
-        },
-        "type": "object",
-        "required": [
-          "audio",
-          "learning_language",
-          "native_language"
-        ],
-        "title": "Body_create_submission_api_v1_submissions_post"
-      },
       "CardExampleV1": {
         "properties": {
           "sentence_position": {
@@ -5777,7 +5933,7 @@
               }
             ],
             "title": "Focus Span",
-            "description": "VERBATIM substring of that sentence (the exact surface form, not the dictionary form: 'habe', not 'haben'). Drives the highlight/blur painting and, when word timings exist, the native audio clip of just this span. REQUIRED for grammar/cloze/collocation/contrast/production (it is the hidden answer); optional for the lexical kinds and qa."
+            "description": "VERBATIM substring of that sentence (the exact surface form, not the dictionary form: 'habe', not 'haben') that STARTS AT A WORD BOUNDARY. A span beginning inside a longer word ('gehen' inside 'weggehen') or inside a segmented Chinese word (a single character of a multi-character word) cannot be painted, so it is rejected for the blur kinds and dropped for the rest. Drives the highlight/blur painting and, when word timings exist, the native audio clip of just this span. REQUIRED for grammar/cloze/collocation/contrast/production (it is the hidden answer); optional for the lexical kinds and qa."
           }
         },
         "type": "object",
@@ -5857,6 +6013,21 @@
             "title": "Card Ids",
             "description": "All created/updated card ids (forward first, then the reverse twin when one exists). card.v1 only."
           },
+          "versions": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Versions",
+            "description": "The content version of each card in card_ids, in the same order: name a card at this version in expected_versions to rewrite it. card.v1 only."
+          },
           "created": {
             "anyOf": [
               {
@@ -5867,7 +6038,7 @@
               }
             ],
             "title": "Created",
-            "description": "False when an existing card with the same (deck, headword) was updated in place, preserving its review history. card.v1 only."
+            "description": "False when a card with the same (deck, headword) already existed: it was kept, or rewritten in place (preserving its review history) when expected_versions named it. card.v1 only."
           },
           "problems": {
             "anyOf": [
@@ -6062,6 +6233,17 @@
             ],
             "title": "Direction",
             "description": "Lexical kinds only: 'both' (default, forward + reverse pair) or 'forward'. Study kinds are always forward-only."
+          },
+          "expected_versions": {
+            "additionalProperties": {
+              "type": "integer",
+              "maximum": 2147483647.0,
+              "minimum": 0.0
+            },
+            "type": "object",
+            "maxProperties": 50,
+            "title": "Expected Versions",
+            "description": "Card id to the version you read (see the result's card_ids and versions), for each existing card this request deliberately rewrites. Changing a stored card without naming it at its current version is refused with 409 stale_card, and the X-Card-Versions header then names the stored cards as id=version pairs. Resending the same content needs nothing."
           }
         },
         "type": "object",
@@ -6075,6 +6257,216 @@
         ],
         "title": "CardV1Request",
         "description": "Create a fully-featured card from declarative anchors (format card.v1).\n\nThe caller supplies WHAT to teach (kind, headword, translation, note) and\nWHERE it lives in the recording (sentence position + verbatim focus span);\nthe server derives everything that makes native cards look good: the\nper-word highlight/blur map, the native-audio clip of the focus span, and\nthe forward+reverse pair for lexical kinds. Anchors are verified against\nthe stored transcript - a paraphrased example is rejected, never saved.\n\nKinds: word | phrase | collocation | idiom | chunk (lexical; forward +\nreverse pair, the headword is shown as a vocab-style entry) and grammar |\ncloze | contrast | qa | production (study kinds; forward-only, rendered\nwith a type chip and per-kind chrome). For grammar-family kinds the focus\nspan is the answer and is blurred in the example."
+      },
+      "CoachListenAgain": {
+        "properties": {
+          "start": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Start",
+            "description": "Clip start in seconds"
+          },
+          "end": {
+            "type": "number",
+            "exclusiveMinimum": 0.0,
+            "title": "End",
+            "description": "Clip end in seconds"
+          },
+          "position": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0,
+                "description": "1-based transcript position"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Position"
+          },
+          "quote": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quote",
+            "description": "Exact substring of the live sentence the tip is about"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "start",
+          "end"
+        ],
+        "title": "CoachListenAgain",
+        "description": "The line the tip is about, in the lesson's OWN source: a window the\nlearner hears again at the speaker's real speed, bounds-checked like every\nother slice. ``position``/``quote`` name the sentence and the span the\nrenderer washes (live matching, as ``SliceNote`` does); a quote needs its\nposition, since a quote alone names no sentence."
+      },
+      "CoachNoteBlock": {
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-z0-9]{4,16}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id",
+            "description": "Server-managed stable identity; never author or modify it - the save route fills and preserves it.",
+            "readOnly": true
+          },
+          "type": {
+            "type": "string",
+            "const": "coach_note",
+            "title": "Type"
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 24,
+            "minLength": 1,
+            "title": "Label"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 120,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2000,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Text"
+          },
+          "recording": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CoachRecording"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "listen_again": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CoachListenAgain"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "tag": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 24,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tag"
+          },
+          "role": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "overview",
+                  "tip",
+                  "closing"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Role",
+            "description": "Where the note stands in a day; a tip when unset"
+          },
+          "examples": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/CoachListenAgain"
+                },
+                "type": "array",
+                "maxItems": 4
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Examples"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "type",
+          "label"
+        ],
+        "title": "CoachNoteBlock",
+        "description": "A teacher's spoken tip on a clip (a course teacher).\n\nThe teacher explains a hard line slowly in their own recording\n(``recording``, a window into another episode of the lesson's owner), and\n``listen_again`` then plays the speaker's real, fast version from the\nlesson's own source. ``label`` names the teacher (for example \"Coach\"); ``text``\nis the written tip in the ``ProseBlock`` mini-Markdown subset. The block is\nmaterial, never scored, and the export carries its words only (the\nrecording plays in the app). ``label`` is capped at 24 characters (as\nthe gap fill's ``authored_rung_label``) so a translated name still fits\nits tag on a 360px phone.\n\nNaming a recording shares all of it: a viewer of a published lesson can\nhear the whole teacher episode, not only the window (see\n``CoachRecording``), so keep one recording per tip source."
+      },
+      "CoachRecording": {
+        "properties": {
+          "submission_id": {
+            "type": "string",
+            "maxLength": 36,
+            "minLength": 1,
+            "title": "Submission Id"
+          },
+          "start": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Start",
+            "description": "Window start in the teacher's episode (s)"
+          },
+          "end": {
+            "type": "number",
+            "exclusiveMinimum": 0.0,
+            "title": "End",
+            "description": "Window end in the teacher's episode (s)"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "submission_id",
+          "start",
+          "end"
+        ],
+        "title": "CoachRecording",
+        "description": "A [start, end) window into the TEACHER's own episode.\n\nThe teacher records their tip as an ordinary private episode of their own\n(so it has a transcript and word timings) and the coach note plays a\nwindow of it. It is NOT the lesson's source: the own-source bounds checks\n(``block_audio_slices``) leave it out, and the save routes check instead\nthat ``submission_id`` is an episode the LESSON'S OWNER owns and that the\nwindow lies inside it (``lesson_refs.collect_document_ref_errors``).\nViewers of a published lesson reach its audio only through the collection\nroute that re-checks the live document names it.\n\nThe window is what the lesson PLAYS, not an access boundary: the route\nserves the recording episode's whole audio (ruled 17 November 2026). So\nthe contract is one teacher recording per tip source: anyone who can open\na lesson that names a recording can hear ALL of that recording, and\ncontent that must stay separate goes in separate recordings."
       },
       "CollectionListV1": {
         "properties": {
@@ -6204,6 +6596,30 @@
         ],
         "title": "CourseCreateRequest",
         "description": "Create a course: an ordered series to file lessons under.\n\nCourses are authored via the API / MCP only (there is no in-app course\neditor). After creating one, save lessons into it with the create-lesson\nrequest's ``course_id`` (+ optional ``sequence``)."
+      },
+      "CourseDay": {
+        "properties": {
+          "number": {
+            "type": "integer",
+            "maximum": 366.0,
+            "minimum": 1.0,
+            "title": "Number"
+          },
+          "of": {
+            "type": "integer",
+            "maximum": 366.0,
+            "minimum": 1.0,
+            "title": "Of"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "number",
+          "of"
+        ],
+        "title": "CourseDay",
+        "description": "Where a lesson sits in a course: day ``number`` of\n``of``. Its presence is what makes a lesson a course day; every lesson\nwithout it renders exactly as before."
       },
       "CourseListV1": {
         "properties": {
@@ -6342,6 +6758,172 @@
         ],
         "title": "CreateAnnotationV1",
         "description": "Create a creator annotation on a sentence span (or the whole sentence).\n\n``char_start``/``char_end`` are both present for a span note and both null\nfor a whole-sentence note (enforced server-side). Offsets are UNICODE\nCODE-POINT offsets into the sentence ``display`` from GET /transcript.\n``selected_text`` is never accepted from the client - the server snapshots\nthe display slice and echoes it back so you can verify the span."
+      },
+      "CreditLicenseV1": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name",
+            "description": "Licence as recorded (e.g. 'CC-BY-4.0')"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url",
+            "description": "The licence text, if any"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "title": "CreditLicenseV1",
+        "description": "The licence a source is shown under."
+      },
+      "CreditMomentV1": {
+        "properties": {
+          "start_seconds": {
+            "type": "number",
+            "title": "Start Seconds",
+            "description": "The line's start in the source (s)"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label",
+            "description": "The start as the credit writes it: m:ss"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url",
+            "description": "The source at this moment (a YouTube link with &t=), or null for hosted media"
+          }
+        },
+        "type": "object",
+        "required": [
+          "start_seconds",
+          "label"
+        ],
+        "title": "CreditMomentV1",
+        "description": "Where in the source a quoted line is."
+      },
+      "CreditV1": {
+        "properties": {
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name",
+            "description": "The channel or source, as plain text; null on a YouTube video with no name recorded"
+          },
+          "creator_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Creator Url",
+            "description": "The creator's page (http or https only)"
+          },
+          "platform": {
+            "type": "string",
+            "enum": [
+              "youtube",
+              "hosted"
+            ],
+            "title": "Platform",
+            "description": "youtube = a YouTube video, played only in YouTube's visible player; hosted = media LingoChunk serves"
+          },
+          "video_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Video Url",
+            "description": "The original video on YouTube, without a time"
+          },
+          "statement": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Statement",
+            "description": "The basis we show it on, e.g. 'Used with the creator's permission'"
+          },
+          "license": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CreditLicenseV1"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Licence"
+          },
+          "text": {
+            "type": "string",
+            "title": "Text",
+            "description": "The credit line to print beside a quoted line: 'From Example Channel · 2:14', or 'From Example Channel' without a moment. When quoting a line, name the source with credit.text and link credit.moment.url, else credit.video_url, else credit.creator_url."
+          },
+          "moment": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CreditMomentV1"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The quoted line's moment; null on an episode-level credit"
+          },
+          "playback": {
+            "type": "string",
+            "enum": [
+              "youtube_embed_only",
+              "hosted_media"
+            ],
+            "title": "Playback",
+            "description": "youtube_embed_only: nothing of it may play outside YouTube's own visible player"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "platform",
+          "text",
+          "playback"
+        ],
+        "title": "CreditV1",
+        "description": "Who made a piece of content and on what basis LingoChunk shows it.\n\nNull on a learner's own material. When quoting a line, name the source\nwith ``credit.text`` and link ``credit.moment.url``, else\n``credit.video_url``, else ``credit.creator_url``; with none of them,\nprint the text alone."
       },
       "DeckExportStartV1": {
         "properties": {
@@ -6536,6 +7118,17 @@
             "type": "integer",
             "title": "Due Cards",
             "description": "Cards due for review now"
+          },
+          "credit": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CreditV1"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The credit of the episode the deck was made from (no moment); null when it has none. When quoting a line, name the source with credit.text and link credit.moment.url, else credit.video_url, else credit.creator_url."
           }
         },
         "type": "object",
@@ -6762,7 +7355,7 @@
           "text"
         ],
         "title": "DialogueLine",
-        "description": "One transcript sentence presented as a dialogue line.\n\n``position`` anchors the line to the stored sentence (the save route\nverifies ``text`` matches it, so a lesson cannot misattribute content to\nthe recording). ``highlights`` are [start, end) CODE-POINT ranges into\n``text`` for the amber pattern marks (both renderers treat them as code\npoints; supplementary-plane characters count as one). Ranges must not\noverlap - both renderers would otherwise duplicate the overlapped text.\n\n``note`` is a short authorial aside under the line (\"register: informal\",\n\"this is the idiom from the title\") - the author's voice, never quoted\ncontent, so it needs no congruence check. Renders inline mini-Markdown\nmarks (bold/italic/code) only, like ``grammar_box.merke``.\n\n``example``/``example_translation`` are the coursebook note shape: a fresh\nexample sentence with its translation, rendered as an indented second line\nunder the note. They belong to the note apparatus (author's content, not\nquoted from the transcript, so no congruence check), which is why\n``example`` requires ``note`` - it extends the note, it does not stand\nalone - and ``example_translation`` requires ``example``."
+        "description": "One transcript sentence presented as a dialogue line.\n\n``position`` anchors the line to the stored sentence (the save route\nverifies ``text`` matches it, so a lesson cannot misattribute content to\nthe recording). ``highlights`` are [start, end) CODE-POINT ranges into\n``text`` for the pattern marks (both renderers treat them as code\npoints; supplementary-plane characters count as one). Ranges must not\noverlap - both renderers would otherwise duplicate the overlapped text.\n\n``note`` is a short authorial aside under the line (\"register: informal\",\n\"this is the idiom from the title\") - the author's voice, never quoted\ncontent, so it needs no congruence check. Renders inline mini-Markdown\nmarks (bold/italic/code) only, like ``grammar_box.merke``.\n\n``example``/``example_translation`` are the coursebook note shape: a fresh\nexample sentence with its translation, rendered as an indented second line\nunder the note. They belong to the note apparatus (author's content, not\nquoted from the transcript, so no congruence check), which is why\n``example`` requires ``note`` - it extends the note, it does not stand\nalone - and ``example_translation`` requires ``example``."
       },
       "DictationItem": {
         "properties": {
@@ -6981,6 +7574,23 @@
             ],
             "title": "Instruction"
           },
+          "level": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "beginner",
+                  "intermediate",
+                  "upper_intermediate",
+                  "advanced"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Level"
+          },
           "items": {
             "items": {
               "$ref": "#/components/schemas/DictationItem"
@@ -7075,6 +7685,36 @@
               }
             ],
             "title": "Style"
+          },
+          "authored_rung_label": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 24,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Authored Rung Label"
+          },
+          "level": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "beginner",
+                  "intermediate",
+                  "upper_intermediate",
+                  "advanced"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Level"
           },
           "items": {
             "items": {
@@ -7260,6 +7900,32 @@
             "minimum": 0.0,
             "title": "Correct",
             "description": "0-based index into options"
+          },
+          "after": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 1200,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "After",
+            "description": "The teacher's text shown once the question is answered"
+          },
+          "compare": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Compare",
+            "description": "Once answered, mark the words that differ between the options"
           }
         },
         "additionalProperties": false,
@@ -7338,6 +8004,85 @@
         "title": "ExerciseOrderBlock",
         "description": "Satzbau: reorder the scrambled chunks into the correct sentence."
       },
+      "ExercisePassageBlock": {
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-z0-9]{4,16}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id",
+            "description": "Server-managed stable identity; never author or modify it - the save route fills and preserves it.",
+            "readOnly": true
+          },
+          "type": {
+            "type": "string",
+            "const": "exercise_passage",
+            "title": "Type"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 120,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "instruction": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 300,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Instruction"
+          },
+          "level": {
+            "type": "string",
+            "enum": [
+              "beginner",
+              "intermediate",
+              "upper_intermediate",
+              "advanced"
+            ],
+            "title": "Level"
+          },
+          "audio": {
+            "$ref": "#/components/schemas/AudioSlice"
+          },
+          "gaps": {
+            "items": {
+              "$ref": "#/components/schemas/PassageGap"
+            },
+            "type": "array",
+            "maxItems": 80,
+            "title": "Gaps"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "type",
+          "level",
+          "audio"
+        ],
+        "title": "ExercisePassageBlock",
+        "description": "Dictation of the whole clip on one screen, at one course level.\n\nA course day carries one block per level (filtered by the day's level rule,\nas the levelled gap fill and dictation are). ``audio`` is the passage's\nwindow, normally the whole clip; the passage's lines are the live\ntranscript sentences overlapping it, so no line list is stored. ``gaps``\nare the gaps at this level; an Advanced block has none and the learner\ntypes everything they hear. Scored in the app by gaps (or words, for\nAdvanced), never in the offline export, which has no live text."
+      },
       "ExerciseProductionBlock": {
         "properties": {
           "id": {
@@ -7392,9 +8137,16 @@
             "title": "Prompt"
           },
           "model_answer": {
-            "type": "string",
-            "maxLength": 1000,
-            "minLength": 1,
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 1000,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Model Answer"
           }
         },
@@ -7402,11 +8154,10 @@
         "type": "object",
         "required": [
           "type",
-          "prompt",
-          "model_answer"
+          "prompt"
         ],
         "title": "ExerciseProductionBlock",
-        "description": "Free production on ruled lines with a blurred model answer."
+        "description": "Free production with a blurred model answer.\n\n``model_answer`` is optional: absent, the block is a\nreflection with no answer to compare (a course day's closing \"what did\nyou notice?\" line). Every lesson writer still provides one."
       },
       "ExerciseShadowBlock": {
         "properties": {
@@ -7472,7 +8223,7 @@
           "items"
         ],
         "title": "ExerciseShadowBlock",
-        "description": "Shadowing: listen to the native line, record yourself, replay your take.\n\nThe product's core practice move, inline in a lesson. No waveform, no\nscoring, no upload - just the loop. Positions join the existing reference\nchecks via ``sentence_positions()``; there is no new route validation and\nno stored answer."
+        "description": "Listen and repeat: listen to the native line, record yourself, replay\nyour take.\n\nThe product's core practice move, inline in a lesson. No waveform, no\nscoring, no upload - just the loop. Positions join the existing reference\nchecks via ``sentence_positions()``; there is no new route validation and\nno stored answer."
       },
       "ExerciseTranslateBlock": {
         "properties": {
@@ -7559,6 +8310,71 @@
         ],
         "title": "ExerciseTranslateBlock",
         "description": "Translate/reconstruct: the daily translate exercise and the\nactive-wave reconstruction in one block (the interaction is identical - cue\nin one language, produce the other, compare with a model, replay the source;\nonly direction, response mode and scheduling differ).\n\nSCORING CONTRACT (stated here verbatim so every renderer and the export stay\nin sync): an item contributes 1 scored point IFF direction is\n``meaning_to_target`` AND response involves typing (``type`` or\n``speak_then_type``) AND the item is anchored (``position`` set) - the\ndiffable-exact case, first-check all-or-nothing like dictation. Every other\nconfiguration is self-assessed and contributes 0. Offline export never\nscores this block (the anchored answer is live text and is never copied into\nthe artifact)."
+      },
+      "ExtraSet": {
+        "properties": {
+          "block_id": {
+            "type": "string",
+            "pattern": "^[a-z0-9]{4,16}$",
+            "title": "Block Id",
+            "description": "The exercise step this set extends"
+          },
+          "blocks": {
+            "items": {
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/ExerciseMcqBlock"
+                },
+                {
+                  "$ref": "#/components/schemas/ExerciseGapFillBlock"
+                },
+                {
+                  "$ref": "#/components/schemas/ExerciseMatchBlock"
+                },
+                {
+                  "$ref": "#/components/schemas/ExerciseOrderBlock"
+                },
+                {
+                  "$ref": "#/components/schemas/ExerciseDictationBlock"
+                },
+                {
+                  "$ref": "#/components/schemas/ExerciseShadowBlock"
+                },
+                {
+                  "$ref": "#/components/schemas/ExerciseTranslateBlock"
+                },
+                {
+                  "$ref": "#/components/schemas/ExerciseProductionBlock"
+                }
+              ],
+              "discriminator": {
+                "propertyName": "type",
+                "mapping": {
+                  "exercise_dictation": "#/components/schemas/ExerciseDictationBlock",
+                  "exercise_gap_fill": "#/components/schemas/ExerciseGapFillBlock",
+                  "exercise_match": "#/components/schemas/ExerciseMatchBlock",
+                  "exercise_mcq": "#/components/schemas/ExerciseMcqBlock",
+                  "exercise_order": "#/components/schemas/ExerciseOrderBlock",
+                  "exercise_production": "#/components/schemas/ExerciseProductionBlock",
+                  "exercise_shadow": "#/components/schemas/ExerciseShadowBlock",
+                  "exercise_translate": "#/components/schemas/ExerciseTranslateBlock"
+                }
+              }
+            },
+            "type": "array",
+            "maxItems": 4,
+            "minItems": 1,
+            "title": "Blocks"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "block_id",
+          "blocks"
+        ],
+        "title": "ExtraSet",
+        "description": "A learner-requested \"More practice\" set for ONE exercise step.\n\nEvery exercise step offers another set of the SAME exercise on the SAME\nmaterial (a quiz step another few questions, \"Listen and repeat\" another\nthree lines), never the next lesson and never a different exercise. A set is generated on demand through the extra-exercise\npath and CACHED here, so a reload or a second visit re-reads it instead of\npaying for it again.\n\nThe rules, enforced by the document validators below: ``block_id`` names an\nexercise block in ``blocks``, every block in the set carries that block's\nown ``type``, and a step holds at most ``MAX_EXTRA_SETS_PER_BLOCK`` sets.\nThe first two are enforced by PRUNING at parse time, not by rejection: a\nset is server-managed, so deleting or retyping a step simply drops its\nextra practice rather than wedging the author's next save. The cap stays a\nrejection.\n\nServer-written: only the more-practice route appends one (an editor echo\nthat carries them back is accepted, ids and all, and an edit that never\nmentions the field keeps what is stored). A set is tied to the step AS IT\nWAS when the set was written, so an edit that changes that step's own\nwording, options or items drops its cached sets; the owner is the one who\ncan press again. Sets are never scored into lesson progress and never\nexported - the offline artefact is the authored lesson, not one learner's\nextra rounds.\n\nA document being CREATED cannot carry sets: ids are server-managed and\nfilled after validation, so an authored document has no block ids for a set\nto name and any set it sends is pruned. Sets appear only after the first\nsave, appended by the more-practice route (or by a job calling the same\nappend path)."
       },
       "FsrsSummaryV1": {
         "properties": {
@@ -8235,6 +9051,18 @@
             ],
             "title": "Generator Skill",
             "description": "Self-declared slug of the skill that composed the lesson (from the document's 'generator' field; display metadata, lesson.v1 only)"
+          },
+          "generator_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Generator Label",
+            "description": "Learner-facing name of the lesson style that produced the lesson (for example 'Clip'), when generator_skill is one of the app's own production stamps; null for any other writer"
           },
           "visibility": {
             "type": "string",
@@ -8957,6 +9785,164 @@
         "title": "IncompleteDraftV1",
         "description": "409 body when a commit is attempted before every sentence is drafted."
       },
+      "IslandBuilderBlock": {
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-z0-9]{4,16}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id",
+            "description": "Server-managed stable identity; never author or modify it - the save route fills and preserves it.",
+            "readOnly": true
+          },
+          "type": {
+            "type": "string",
+            "const": "island_builder",
+            "title": "Type"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 120,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "instruction": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 300,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Instruction"
+          },
+          "topic_label": {
+            "type": "string",
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Topic Label"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "template",
+              "free"
+            ],
+            "title": "Mode"
+          },
+          "submission_id": {
+            "type": "string",
+            "maxLength": 36,
+            "minLength": 1,
+            "title": "Submission Id"
+          },
+          "frames": {
+            "items": {
+              "$ref": "#/components/schemas/IslandFrame"
+            },
+            "type": "array",
+            "maxItems": 6,
+            "minItems": 1,
+            "title": "Frames"
+          },
+          "template": {
+            "items": {
+              "items": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/TemplateTextPart"
+                  },
+                  {
+                    "$ref": "#/components/schemas/TemplateSlotPart"
+                  }
+                ],
+                "discriminator": {
+                  "propertyName": "kind",
+                  "mapping": {
+                    "slot": "#/components/schemas/TemplateSlotPart",
+                    "text": "#/components/schemas/TemplateTextPart"
+                  }
+                }
+              },
+              "type": "array",
+              "maxItems": 24,
+              "minItems": 1
+            },
+            "type": "array",
+            "maxItems": 12,
+            "minItems": 1,
+            "title": "Template"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "type",
+          "topic_label",
+          "mode",
+          "submission_id",
+          "frames",
+          "template"
+        ],
+        "title": "IslandBuilderBlock",
+        "description": "The learner writes their own island .\n\nONE block with a level-gated opening ``mode``: ``template`` (fill the\nframe: persona one's island with each frame's slots as gaps, below B1)\nor ``free`` (write it yourself with the frames as tap-to-insert chips,\nfrom B1). Either way the learner may switch, the text goes through one\ncheck, and the checked island can be given a voice (a text import of\nthe learner's own).\n\nThe WRITER never emits this block: the production worker inserts it\ninto an island set's lesson, before the review, so ``title`` and\n``instruction`` carry the server's fixed copy. ``submission_id`` names\nthe island set the lesson belongs to; the check and voice routes verify\nthat the caller owns it and read the frames from it, so the client\nnever sends frames. It is not an exercise shape (no \"More practice\"),\nis never scored, and is left out of the offline export."
+      },
+      "IslandFrame": {
+        "properties": {
+          "text": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Text"
+          },
+          "translation": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Translation"
+          },
+          "slots": {
+            "items": {
+              "type": "string",
+              "maxLength": 60,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 8,
+            "title": "Slots"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "text"
+        ],
+        "title": "IslandFrame",
+        "description": "One frame the island set taught, as the builder offers it: the frame\nwith its ``[slot]`` names, its translation, and the slot names in order\n(``lingochunk_shared.island.frame_slots``)."
+      },
       "JobStatusV1": {
         "properties": {
           "status": {
@@ -8995,6 +9981,63 @@
         ],
         "title": "JobStatusV1",
         "description": "Status of a fan-out / commit job."
+      },
+      "LanguageDetectionV1": {
+        "properties": {
+          "declared": {
+            "type": "string",
+            "title": "Declared",
+            "description": "The learning language the upload asked for, or 'auto' when it asked us to identify one"
+          },
+          "detected": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detected",
+            "description": "The language most of the words were in; null when nothing was labelled"
+          },
+          "detected_share": {
+            "type": "number",
+            "title": "Detected Share",
+            "description": "Share of labelled words in the detected language, 0-1",
+            "default": 0.0
+          },
+          "declared_share": {
+            "type": "number",
+            "title": "Declared Share",
+            "description": "Share of labelled words in the language the run started with, 0-1",
+            "default": 0.0
+          },
+          "words": {
+            "type": "integer",
+            "title": "Words",
+            "description": "How many words carried a language label",
+            "default": 0
+          },
+          "applied": {
+            "type": "boolean",
+            "title": "Applied",
+            "description": "True when the submission was refiled under the detected language",
+            "default": false
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason",
+            "description": "Which rule decided: pending (requested, not yet assessed) | too_few_words | agrees | mixed | unsupported_language | script_change | wide_margin | auto_majority"
+          }
+        },
+        "type": "object",
+        "required": [
+          "declared",
+          "reason"
+        ],
+        "title": "LanguageDetectionV1",
+        "description": "What the recording's own words said its language was.\n\nPresent from upload when identification was requested, otherwise once the\nsubmission has been transcribed. The transcription service labels every\nword with a language; this is the tally, and what was done about it. A\nsubmission is only ever refiled when the evidence is overwhelming, so a\nrecord with ``applied`` false is the normal case for a lesson that was\ndeclared correctly or that genuinely mixes languages."
       },
       "LanguageDraftV1": {
         "properties": {
@@ -9087,7 +10130,7 @@
           "reason": {
             "type": "string",
             "title": "Reason",
-            "description": "source | already_exists | invalid_target | agent_only_target (leveled code on a monolingual lesson: no cross-language pivot, use the agent draft flow)"
+            "description": "source | already_exists | in_flight (a job queued earlier is still adding this language; poll it rather than asking again) | invalid_target | agent_only_target (leveled code on a monolingual lesson: no cross-language pivot, use the agent draft flow)"
           }
         },
         "type": "object",
@@ -9289,6 +10332,18 @@
             ],
             "title": "Generator Skill",
             "description": "Self-declared slug of the skill that composed the lesson (from the document's 'generator' field; display metadata, lesson.v1 only)"
+          },
+          "generator_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Generator Label",
+            "description": "Learner-facing name of the lesson style that produced the lesson (for example 'Clip'), when generator_skill is one of the app's own production stamps; null for any other writer"
           },
           "visibility": {
             "type": "string",
@@ -9500,6 +10555,17 @@
             ],
             "title": "Estimated Minutes"
           },
+          "course_day": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CourseDay"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Set when this lesson is a course day: day `number` of `of`"
+          },
           "blocks": {
             "items": {
               "oneOf": [
@@ -9511,6 +10577,9 @@
                 },
                 {
                   "$ref": "#/components/schemas/AudioSliceBlock"
+                },
+                {
+                  "$ref": "#/components/schemas/ListenEmbedBlock"
                 },
                 {
                   "$ref": "#/components/schemas/YoutubeSliceBlock"
@@ -9540,6 +10609,9 @@
                   "$ref": "#/components/schemas/ExerciseDictationBlock"
                 },
                 {
+                  "$ref": "#/components/schemas/ExercisePassageBlock"
+                },
+                {
                   "$ref": "#/components/schemas/ExerciseShadowBlock"
                 },
                 {
@@ -9553,12 +10625,19 @@
                 },
                 {
                   "$ref": "#/components/schemas/DeckPracticeBlock"
+                },
+                {
+                  "$ref": "#/components/schemas/IslandBuilderBlock"
+                },
+                {
+                  "$ref": "#/components/schemas/CoachNoteBlock"
                 }
               ],
               "discriminator": {
                 "propertyName": "type",
                 "mapping": {
                   "audio_slice": "#/components/schemas/AudioSliceBlock",
+                  "coach_note": "#/components/schemas/CoachNoteBlock",
                   "deck_practice": "#/components/schemas/DeckPracticeBlock",
                   "dialogue": "#/components/schemas/DialogueBlock",
                   "exercise_dictation": "#/components/schemas/ExerciseDictationBlock",
@@ -9566,10 +10645,13 @@
                   "exercise_match": "#/components/schemas/ExerciseMatchBlock",
                   "exercise_mcq": "#/components/schemas/ExerciseMcqBlock",
                   "exercise_order": "#/components/schemas/ExerciseOrderBlock",
+                  "exercise_passage": "#/components/schemas/ExercisePassageBlock",
                   "exercise_production": "#/components/schemas/ExerciseProductionBlock",
                   "exercise_shadow": "#/components/schemas/ExerciseShadowBlock",
                   "exercise_translate": "#/components/schemas/ExerciseTranslateBlock",
                   "grammar_box": "#/components/schemas/GrammarBoxBlock",
+                  "island_builder": "#/components/schemas/IslandBuilderBlock",
+                  "listen_embed": "#/components/schemas/ListenEmbedBlock",
                   "prose": "#/components/schemas/ProseBlock",
                   "review": "#/components/schemas/ReviewBlock",
                   "section": "#/components/schemas/SectionBlock",
@@ -9579,9 +10661,18 @@
               }
             },
             "type": "array",
-            "maxItems": 40,
+            "maxItems": 64,
             "minItems": 1,
             "title": "Blocks"
+          },
+          "extra_sets": {
+            "items": {
+              "$ref": "#/components/schemas/ExtraSet"
+            },
+            "type": "array",
+            "maxItems": 128,
+            "title": "Extra Sets",
+            "description": "Cached learner-requested extra practice, per exercise step; server-written, never scored, never exported"
           }
         },
         "additionalProperties": false,
@@ -9738,6 +10829,27 @@
             "minItems": 1,
             "title": "Units",
             "description": "The translated units; must cover the source's units exactly"
+          },
+          "source_fingerprint": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64,
+                "minLength": 64,
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Fingerprint",
+            "description": "The translation source's source_fingerprint, verbatim: the master content the units were cut from. A mismatch means the master's content changed since (409 stale_source). Required for a course lesson (400 source_fingerprint_required); an edition written without it is never shown beside its master's English in a course"
+          },
+          "replace_edited": {
+            "type": "boolean",
+            "title": "Replace Edited",
+            "description": "Replace an existing edition even though it was edited by hand in place (otherwise 409 translated_copy_edited). The hand edit is lost: the edition becomes this translation of the master, machine-replaceable again. Owner-only, like the whole route",
+            "default": false
           }
         },
         "type": "object",
@@ -9828,6 +10940,11 @@
             "title": "Version",
             "description": "The lesson's version token; echo verbatim as the PUT's base_version"
           },
+          "source_fingerprint": {
+            "type": "string",
+            "title": "Source Fingerprint",
+            "description": "The content fingerprint of the master document these units were read from; echo verbatim as the PUT's source_fingerprint (required for a course lesson)"
+          },
           "sibling_exists": {
             "type": "boolean",
             "title": "Sibling Exists",
@@ -9875,6 +10992,18 @@
             "description": "True when that edition was hand-edited in place; the PUT then refuses to replace it",
             "default": false
           },
+          "course_day": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Course Day",
+            "description": "The day's number when the lesson is a course day; every key phrase's equivalent (VocabEntry.equivalent) must then be written as a speaker of the target language would say it"
+          },
           "units": {
             "items": {
               "$ref": "#/components/schemas/TranslationUnitV1"
@@ -9891,11 +11020,12 @@
           "translation_language",
           "target_language",
           "version",
+          "source_fingerprint",
           "sibling_exists",
           "units"
         ],
         "title": "LessonTranslationSourceV1",
-        "description": "Everything needed to translate one lesson into one target language.\n\nRead the whole document first (get_lesson) for context; translate ONLY\nthe units; echo ``version`` back as ``base_version`` on the PUT (the\nlesson's optimistic-concurrency token - paths address this exact stored\nrevision)."
+        "description": "Everything needed to translate one lesson into one target language.\n\nRead the whole document first (get_lesson) for context; translate ONLY\nthe units; echo ``version`` back as ``base_version`` and\n``source_fingerprint`` back as ``source_fingerprint`` on the PUT (the\nversion token addresses the stored revision; the fingerprint proves the\ntranslated units were cut from exactly this content)."
       },
       "LessonUpdateRequest": {
         "properties": {
@@ -10006,6 +11136,18 @@
             ],
             "title": "Generator Skill",
             "description": "Self-declared slug of the skill that composed the lesson (from the document's 'generator' field; display metadata, lesson.v1 only)"
+          },
+          "generator_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Generator Label",
+            "description": "Learner-facing name of the lesson style that produced the lesson (for example 'Clip'), when generator_skill is one of the app's own production stamps; null for any other writer"
           },
           "visibility": {
             "type": "string",
@@ -10196,6 +11338,18 @@
             "title": "Generator Skill",
             "description": "Self-declared slug of the skill that composed the lesson (from the document's 'generator' field; display metadata, lesson.v1 only)"
           },
+          "generator_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Generator Label",
+            "description": "Learner-facing name of the lesson style that produced the lesson (for example 'Clip'), when generator_skill is one of the app's own production stamps; null for any other writer"
+          },
           "visibility": {
             "type": "string",
             "title": "Visibility",
@@ -10378,7 +11532,7 @@
           "message"
         ],
         "title": "LessonValidationErrorV1",
-        "description": "One validation failure found in a dry run.\n\n``code`` is the stable category. Schema failures carry a ``loc`` (a dotted\npath into the document, e.g. ``blocks.3.lines.0.position``) and the pydantic\n``message``. Reference/gate failures carry the same stable codes the save\nroute raises (``youtube_disabled``, ``unknown_positions``,\n``position_outside_slice``, ``audio_outside_episode``, ``audio_outside_slice``,\n``dialogue_mismatch``, ``order_mismatch``) with the offending ``positions``\nor ``audio_windows`` spelled out in full (the human ``message`` truncates\nlong lists; these do not)."
+        "description": "One validation failure found in a dry run.\n\n``code`` is the stable category. Schema failures carry a ``loc`` (a dotted\npath into the document, e.g. ``blocks.3.lines.0.position``) and the pydantic\n``message``. Reference/gate failures carry the same stable codes the save\nroute raises (``youtube_disabled``, ``unknown_positions``,\n``position_outside_slice``, ``audio_outside_episode``, ``audio_outside_slice``,\n``dialogue_mismatch``, ``order_mismatch``, ``exercise_sentence_reference``,\n``coach_recording_unavailable``, ``coach_recording_outside_episode``,\n``passage_gap_outside_audio``, ``passage_quote_not_found``,\n``passage_gaps_overlap``)\nwith the offending ``positions`` or ``audio_windows`` spelled out in full\n(the human ``message`` truncates long lists; these do not).\n``exercise_sentence_reference`` is field-anchored rather than\nposition-anchored: its ``message`` names the offending dotted paths."
       },
       "LessonValidationV1": {
         "properties": {
@@ -10525,6 +11679,17 @@
             "format": "date-time",
             "title": "Created At",
             "description": "When the submission was created"
+          },
+          "credit": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CreditV1"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Who made it and on what basis it is shown (no moment); null on the learner's own material. When quoting a line, name the source with credit.text and link credit.moment.url, else credit.video_url, else credit.creator_url."
           }
         },
         "type": "object",
@@ -10567,6 +11732,63 @@
         ],
         "title": "LibraryListV1",
         "description": "A page of library items with an opaque continuation cursor."
+      },
+      "ListenEmbedBlock": {
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-z0-9]{4,16}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id",
+            "description": "Server-managed stable identity; never author or modify it - the save route fills and preserves it.",
+            "readOnly": true
+          },
+          "type": {
+            "type": "string",
+            "const": "listen_embed",
+            "title": "Type"
+          },
+          "audio": {
+            "$ref": "#/components/schemas/AudioSlice"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 120,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "read_along",
+              "gist"
+            ],
+            "title": "Mode",
+            "description": "Default layer visibility: read_along = text shown / translations blurred; gist = text blurred / translations hidden. Defaults only - the learner keeps the live visibility controls",
+            "default": "read_along"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "type",
+          "audio"
+        ],
+        "title": "ListenEmbedBlock",
+        "description": "The real Listen surface embedded in the lesson, scoped to a time window.\n\nUnlike ``audio_slice`` (the lesson reader, a lesson-side reimplementation of\nthe reading surface), this block mounts the Listen tab component itself,\nrestricted to the sentences overlapping ``audio``. Karaoke, drag selection,\nthe selection card, the practise drill, Ask AI, Make card and Word meaning are\nthe SAME modules the Listen tab runs, so improvements to Listen appear here\nwithout any lesson-side work.\n\n``mode`` sets the DEFAULT layer visibility only, never a lock (ruling\n2026-08-12: sections nudge with defaults, the learner can always change\nanything with the live visibility controls):\n\n- ``read_along``: original text visible, translations blurred (the\n  verification / decoding stage; meaning stays one tap away).\n- ``gist``: original text blurred, translations hidden (the first-listen /\n  anticipation stage; the blurred text keeps the formatted shape of the\n  conversation on screen so \"go back and re-listen that bit\" stays one\n  tap away).\n\nAPP-INTERNAL PREVIEW: authoring surfaces (the writer packs, the MCP guide)\ndo not offer this block yet; it is placed by hand while the embedded\nsurface is evaluated against the dialogue block."
       },
       "MatchPair": {
         "properties": {
@@ -10652,6 +11874,68 @@
         ],
         "title": "OrderItem",
         "description": "One sentence to reassemble from scrambled chunks.\n\n``segments`` are the tokens/chunks IN CORRECT ORDER (the renderer\nscrambles them for the learner). When ``position`` anchors the item to a\nstored sentence, the save route checks the segments reassemble it under a\nwhitespace-insensitive comparison, so a reorder exercise cannot drift from\nthe recording (``strip_all_whitespace``)."
+      },
+      "PassageGap": {
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-z0-9]{4,16}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id",
+            "description": "Server-managed stable identity; never author or modify it - the save route fills and preserves it.",
+            "readOnly": true
+          },
+          "position": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Position",
+            "description": "1-based transcript position"
+          },
+          "quote": {
+            "type": "string",
+            "maxLength": 60,
+            "minLength": 1,
+            "title": "Quote"
+          },
+          "occurrence": {
+            "type": "integer",
+            "maximum": 9.0,
+            "minimum": 1.0,
+            "title": "Occurrence",
+            "default": 1
+          },
+          "answers": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string",
+                  "maxLength": 60,
+                  "minLength": 1
+                },
+                "type": "array",
+                "maxItems": 5
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Answers"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "position",
+          "quote"
+        ],
+        "title": "PassageGap",
+        "description": "One gap of a whole-clip dictation, laid on the LIVE transcript.\n\n``position`` names a sentence inside the passage's ``audio`` window;\n``quote`` is the exact run of words the gap hides, as that sentence reads\n(``display``, else ``text``: what the app shows), at most three words;\n``occurrence`` picks which whole-word match of ``quote`` in that sentence,\ncounting from 1. Nothing of the sentence is copied into the document, so\nthe passage stays the transcript (prod and dev may split lines\ndifferently: the content scripts resolve a gap by time per environment).\n``answers`` are the teacher's approved alternatives; the quote itself is\nalways right. The save routes check the quote is there at its\noccurrence and that no two gaps overlap (``lesson_refs``)."
       },
       "ProseBlock": {
         "properties": {
@@ -10835,7 +12119,7 @@
           "spans"
         ],
         "title": "ResolveAudioSpansRequest",
-        "description": "Resolve transcript quotes to word-precise ``{start, end}`` windows.\n\nThe windows come from the submission's word-level timestamps, padded\nwith a lead/tail so playback never clips a word (overshoot over\ntruncation: when a pad would land inside a neighbouring word, the window\nextends to include that word whole). Use the results as ``audio``\nvalues in lesson.v1 blocks instead of hand-picking sentence-boundary\nseconds — transcription's sentence chunking is often not where a nice\nexample starts or ends."
+        "description": "Resolve transcript quotes to word-precise ``{start, end}`` windows.\n\nThe windows come from the submission's word-level timestamps, padded\nwith a lead/tail so playback never clips a word (overshoot over\ntruncation: when a pad would land inside a neighbouring word, the window\nextends to include that word whole). Use the results as ``audio``\nvalues in lesson.v1 blocks instead of hand-picking sentence-boundary\nseconds: transcription's sentence chunking is often not where a nice\nexample starts or ends."
       },
       "ReviewBlock": {
         "properties": {
@@ -10980,6 +12264,65 @@
             "type": "string",
             "title": "Lang",
             "description": "Language code of the sentence"
+          },
+          "example_text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Example Text",
+            "description": "The whole sentence this hit is drawn as, when it spans more than this row; null otherwise. Set only on a YouTube caption import with punctuated captions, where a row is one caption line and often only part of a sentence: the app and the Anki export draw an example on this row as the rows from example_from_position to example_to_position, following the sentence the searched word (lemma) or text (q) sits in. A card made on this row is drawn that way already, so it needs no extra context_positions for it."
+          },
+          "example_translation": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Example Translation",
+            "description": "Translation of example_text, when any of its rows has one; null otherwise."
+          },
+          "example_from_position": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Example From Position",
+            "description": "First position of example_text in the transcript; null unless example_text is set."
+          },
+          "example_to_position": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Example To Position",
+            "description": "Last position of example_text in the transcript (inclusive); null unless example_text is set."
+          },
+          "credit": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CreditV1"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Who made the source and on what basis it is shown, with this hit's moment; null on the learner's own material. When quoting a line, name the source with credit.text and link credit.moment.url, else credit.video_url, else credit.creator_url."
           }
         },
         "type": "object",
@@ -11122,6 +12465,298 @@
         "title": "SliceNote",
         "description": "A numbered footnote under an ``audio_slice`` reader passage.\n\n``position`` anchors the note to a live transcript sentence; ``quote``\nnames the exact substring of that sentence the note is about. Matching is\nRENDER-TIME only (nothing is copied into the document, the same live-text\nrule as ``show_words``): the renderer washes the found span and sets the\ncircled note number at its end, and a quote the live text no longer\ncontains degrades to a sentence-end marker, so a transcript edit can\nnever paint a wrong span. ``text`` renders inline mini-Markdown marks\n(bold/italic/code) only, like ``DialogueLine.note``.\n\n``example``/``example_translation`` are the coursebook note shape: a fresh\nexample sentence with its translation, rendered as an indented second line\nunder the note. They are the author's content (not quoted from the\ntranscript), so they carry no congruence check; only the pairing rule\napplies - ``example_translation`` requires ``example`` (a translation with\nnothing to translate is meaningless). The note itself always has ``text``,\nso ``example`` needs no separate anchor of its own."
       },
+      "StudyDayV1": {
+        "properties": {
+          "day": {
+            "type": "string",
+            "format": "date",
+            "title": "Day",
+            "description": "The calendar day"
+          },
+          "seconds": {
+            "type": "integer",
+            "title": "Seconds",
+            "description": "Study seconds banked that day"
+          },
+          "goal_minutes": {
+            "type": "integer",
+            "title": "Goal Minutes",
+            "description": "The goal that day was judged against; for a day with no row, the account's current goal"
+          },
+          "done": {
+            "type": "boolean",
+            "title": "Done",
+            "description": "Did that day reach its goal?"
+          },
+          "rest": {
+            "type": "boolean",
+            "title": "Rest",
+            "description": "Was that day forgiven by the weekly rest day inside the current run?"
+          },
+          "paused": {
+            "type": "boolean",
+            "title": "Paused",
+            "description": "Was that day inside a holiday pause? A paused day is excused: not done, not missed, and never drawn as a skipped day"
+          }
+        },
+        "type": "object",
+        "required": [
+          "day",
+          "seconds",
+          "goal_minutes",
+          "done",
+          "rest",
+          "paused"
+        ],
+        "title": "StudyDayV1",
+        "description": "One calendar day of the history window."
+      },
+      "StudyPauseV1": {
+        "properties": {
+          "start": {
+            "type": "string",
+            "format": "date",
+            "title": "Start",
+            "description": "First paused day (inclusive)"
+          },
+          "end": {
+            "type": "string",
+            "format": "date",
+            "title": "End",
+            "description": "Last paused day (inclusive)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "start",
+          "end"
+        ],
+        "title": "StudyPauseV1",
+        "description": "A holiday pause: the days inside it are neither done nor missed."
+      },
+      "StudySettingsV1": {
+        "properties": {
+          "daily_goal_minutes": {
+            "type": "integer",
+            "title": "Daily Goal Minutes",
+            "description": "The account's current daily goal"
+          },
+          "study_stats_visible": {
+            "type": "boolean",
+            "title": "Study Stats Visible",
+            "description": "Does the learner want the streak pill shown?"
+          },
+          "goal_choices": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Goal Choices",
+            "description": "The goals a learner may choose from"
+          }
+        },
+        "type": "object",
+        "required": [
+          "daily_goal_minutes",
+          "study_stats_visible",
+          "goal_choices"
+        ],
+        "title": "StudySettingsV1",
+        "description": "The learner's study-stats preferences."
+      },
+      "StudyStatsV1": {
+        "properties": {
+          "timezone": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Timezone",
+            "description": "The learner's IANA timezone, or null when none is set (the day boundary is then reckoned in UTC). Always null on the public API: every date in this body is already reckoned in the learner's own zone, and the zone itself is not part of what a token grants."
+          },
+          "day_start_hour": {
+            "type": "integer",
+            "title": "Day Start Hour",
+            "description": "Local hour a study day turns over (the scheduler's own boundary, so the streak and the review queue agree)"
+          },
+          "today": {
+            "$ref": "#/components/schemas/StudyTodayV1",
+            "description": "Where today stands"
+          },
+          "streak": {
+            "$ref": "#/components/schemas/StudyStreakV1",
+            "description": "The run of done days"
+          },
+          "totals": {
+            "$ref": "#/components/schemas/StudyTotalsV1",
+            "description": "The lifetime numbers"
+          },
+          "days": {
+            "items": {
+              "$ref": "#/components/schemas/StudyDayV1"
+            },
+            "type": "array",
+            "title": "Days",
+            "description": "The history window: one entry per calendar day, oldest first, ending on today, with days that have no row filled as zero"
+          },
+          "settings": {
+            "$ref": "#/components/schemas/StudySettingsV1",
+            "description": "The learner's preferences"
+          }
+        },
+        "type": "object",
+        "required": [
+          "timezone",
+          "day_start_hour",
+          "today",
+          "streak",
+          "totals",
+          "days",
+          "settings"
+        ],
+        "title": "StudyStatsV1",
+        "description": "Everything the Progress sheet draws, for the CALLING learner only.\n\nThere is no user id anywhere in this contract, in either direction: the\ncaller is the subject, and no id sent by a client would be honoured."
+      },
+      "StudyStreakV1": {
+        "properties": {
+          "current": {
+            "type": "integer",
+            "title": "Current",
+            "description": "Length of the run ending today"
+          },
+          "best": {
+            "type": "integer",
+            "title": "Best",
+            "description": "Longest run over the whole history"
+          },
+          "includes_today": {
+            "type": "boolean",
+            "title": "Includes Today",
+            "description": "Is today itself already done?"
+          },
+          "rest_days": {
+            "items": {
+              "type": "string",
+              "format": "date"
+            },
+            "type": "array",
+            "title": "Rest Days",
+            "description": "Days inside the CURRENT run forgiven by the weekly rest day, oldest first; drawn dashed rather than done"
+          },
+          "pause": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StudyPauseV1"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The learner's holiday pause, or null when none is set"
+          }
+        },
+        "type": "object",
+        "required": [
+          "current",
+          "best",
+          "includes_today",
+          "rest_days",
+          "pause"
+        ],
+        "title": "StudyStreakV1",
+        "description": "The run of done days, and what the current run was forgiven."
+      },
+      "StudyTodayV1": {
+        "properties": {
+          "day": {
+            "type": "string",
+            "format": "date",
+            "title": "Day",
+            "description": "The learner's logical day (4 am boundary)"
+          },
+          "seconds": {
+            "type": "integer",
+            "title": "Seconds",
+            "description": "Listening, lesson and review seconds today"
+          },
+          "goal_minutes": {
+            "type": "integer",
+            "title": "Goal Minutes",
+            "description": "The goal today is judged against"
+          },
+          "reviews": {
+            "type": "integer",
+            "title": "Reviews",
+            "description": "Cards answered today"
+          },
+          "lessons_completed": {
+            "type": "integer",
+            "title": "Lessons Completed",
+            "description": "Lessons completed today"
+          },
+          "done": {
+            "type": "boolean",
+            "title": "Done",
+            "description": "Has today's total reached the goal?"
+          }
+        },
+        "type": "object",
+        "required": [
+          "day",
+          "seconds",
+          "goal_minutes",
+          "reviews",
+          "lessons_completed",
+          "done"
+        ],
+        "title": "StudyTodayV1",
+        "description": "Where the learner's current study day stands.\n\n``goal_minutes`` is the goal TODAY was opened with, which is the goal it is\njudged against; changing the goal re-judges today and leaves the past alone."
+      },
+      "StudyTotalsV1": {
+        "properties": {
+          "seconds": {
+            "type": "integer",
+            "title": "Seconds",
+            "description": "Total study seconds over the account's life"
+          },
+          "lessons_completed": {
+            "type": "integer",
+            "title": "Lessons Completed",
+            "description": "Total lessons completed"
+          },
+          "reviews": {
+            "type": "integer",
+            "title": "Reviews",
+            "description": "Total cards answered"
+          },
+          "first_day": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Day",
+            "description": "The first day the record has, or null for an account that has never studied"
+          }
+        },
+        "type": "object",
+        "required": [
+          "seconds",
+          "lessons_completed",
+          "reviews",
+          "first_day"
+        ],
+        "title": "StudyTotalsV1",
+        "description": "The lifetime numbers, which only ever go up."
+      },
       "SubmissionCreatedV1": {
         "properties": {
           "submission_id": {
@@ -11149,6 +12784,18 @@
               }
             ],
             "description": "The collection the submission was published to, when a 'collection' slug was supplied"
+          },
+          "lesson_production": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lesson Production",
+            "description": "The automatic lesson choice as it was kept: 'none', 'teaser' or 'full'. 'none' after asking for lessons means none will be written for this upload (the deployment is not writing lessons, or they could not be queued); the upload itself still goes ahead"
           }
         },
         "type": "object",
@@ -11273,6 +12920,41 @@
             ],
             "title": "Error",
             "description": "Failure reason, when status is 'failed'"
+          },
+          "learning_language": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Learning Language",
+            "description": "The language being learned, as the submission now stands: an upload that asked for identification, or one the recording contradicted, reports the language it ended up filed under"
+          },
+          "translation_language": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Translation Language",
+            "description": "The language the lesson is translated into"
+          },
+          "language_detection": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LanguageDetectionV1"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the recording's words said its language was; null for a submission whose language was never assessed (an import that carries no per-word labels, or a lesson processed before this existed)"
           }
         },
         "type": "object",
@@ -11282,6 +12964,52 @@
         ],
         "title": "SubmissionStatusV1",
         "description": "Processing status of a submission (poll after an upload)."
+      },
+      "TemplateSlotPart": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "slot",
+            "title": "Kind"
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 60,
+            "minLength": 1,
+            "title": "Label"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "label"
+        ],
+        "title": "TemplateSlotPart",
+        "description": "A frame's slot in the template: a gap the learner fills with their\nown detail, shown with the slot's name as its placeholder."
+      },
+      "TemplateTextPart": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "text",
+            "title": "Kind"
+          },
+          "text": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Text"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "text"
+        ],
+        "title": "TemplateTextPart",
+        "description": "Words of the template the learner keeps as they are (whitespace\nincluded, so the line reads as persona one said it)."
       },
       "TokenDetailV1": {
         "properties": {
@@ -11307,7 +13035,7 @@
               }
             ],
             "title": "Gender",
-            "description": "Grammatical gender marker for nouns (der/die/das, un/une, ...), or null"
+            "description": "Grammatical gender marker for nouns, the lesson language's own (der/die/das, un/une, de/het, ...), or null; any other value is dropped and the server fills the gender from its dictionary"
           }
         },
         "type": "object",
@@ -11388,6 +13116,42 @@
             ],
             "title": "Display",
             "description": "Display text with numbers spelled out - the exact string the server slices for annotation char offsets. Compute annotation char_start/char_end as UNICODE CODE-POINT offsets into this. Null for legacy transcripts."
+          },
+          "example_from_position": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Example From Position",
+            "description": "First position of this sentence's example, when the example spans more than this row; null otherwise. Set only on a YouTube caption import with punctuated captions, where a row is one caption line and often only part of a sentence: the app and the Anki export draw an example anchored on this row as the rows from example_from_position to example_to_position (inclusive). A card made on this row is drawn that way already, so it needs no extra context_positions for it."
+          },
+          "example_to_position": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Example To Position",
+            "description": "Last position of this sentence's example (inclusive), set together with example_from_position; null otherwise."
+          },
+          "source_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Url",
+            "description": "This sentence's moment in the original YouTube video (&t=<seconds>s); null for media LingoChunk hosts. Cite it with the transcript's credit.text."
           }
         },
         "type": "object",
@@ -11430,6 +13194,17 @@
             "type": "array",
             "title": "Sentences",
             "description": "Sentences within the requested slice, in order"
+          },
+          "credit": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CreditV1"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Who made the content and on what basis it is shown (no moment; each sentence's source_url is its moment); null on the learner's own material. When quoting a line, name the source with credit.text and link credit.moment.url, else credit.video_url, else credit.creator_url."
           }
         },
         "type": "object",
@@ -11721,7 +13496,7 @@
           "context"
         ],
         "title": "TranslationUnitV1",
-        "description": "One translatable meta-language string of a lesson document or guided\nplan, addressed by its dotted path.\n\n``kind``: ``render`` = translate faithfully; ``adapt`` = localise for the\nnew learner language (contrastive content: grammar explanations,\nwatch-outs, literal glosses, notes, translate cues). One rule binds every\nunit regardless of kind: text already in the TARGET language must be\nreturned unchanged (B1+ lessons write instructions, B2+ everything, in\nthe target language by design). ``passthrough_if_target`` marks the\nfields where that ambiguity is structural at any level (MCQ\nprompt/options)."
+        "description": "One translatable meta-language string of a lesson document or guided\nplan, addressed by its dotted path.\n\n``kind``: ``render`` = translate faithfully; ``adapt`` = localise for the\nnew learner language (contrastive content: grammar explanations,\nwatch-outs, literal glosses, notes, translate cues). One rule binds every\nunit regardless of kind: text already in the TARGET language must be\nreturned unchanged (B1+ lessons write instructions, B2+ everything, in\nthe target language by design). The one exception is a key phrase's\nequivalent (context ``VocabEntry.equivalent``): write the phrase as a\nspeaker of the new language says it, even when the source holds target\ntext (an edition in the learning language itself keeps it unchanged).\n``passthrough_if_target`` marks the fields where that ambiguity is\nstructural at any level (MCQ prompt/options)."
       },
       "TranslationUnitsErrorV1": {
         "properties": {
@@ -11983,6 +13758,88 @@
             "title": "Show Sentence",
             "description": "Render the anchor sentence (live) under the row",
             "default": false
+          },
+          "examples": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string",
+                  "maxLength": 200,
+                  "minLength": 1
+                },
+                "type": "array",
+                "maxItems": 4
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Examples",
+            "description": "Example sentences using the phrase, in the learning language"
+          },
+          "collocations": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string",
+                  "maxLength": 80,
+                  "minLength": 1
+                },
+                "type": "array",
+                "maxItems": 8
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Collocations",
+            "description": "What the phrase goes with ('not a big fan of + noun')"
+          },
+          "synonyms": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string",
+                  "maxLength": 60,
+                  "minLength": 1
+                },
+                "type": "array",
+                "maxItems": 8
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Synonyms",
+            "description": "Phrases with a similar meaning, in the learning language"
+          },
+          "usage": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 500,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Usage",
+            "description": "The teacher's note on how the phrase is used"
+          },
+          "equivalent": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 120,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Equivalent",
+            "description": "The phrase as a speaker of the help language would say it in this context, e.g. fr 'la question de + nom'"
           }
         },
         "additionalProperties": false,

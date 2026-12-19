@@ -102,8 +102,15 @@ describe("hosted HTTP server", () => {
       expect(names).toContain("get_vocabulary");
       expect(names).toContain("get_transcript");
       expect(names).toContain("save_lesson");
-      // Local-filesystem tool must not be offered by a hosted server.
+      // Local-filesystem tools must not be offered by a hosted server.
       expect(names).not.toContain("get_audio_clip");
+      expect(names).not.toContain("upload_episode");
+      // The annotations reach the client over the wire (ChatGPT confirms
+      // every call to a tool that is not marked read-only).
+      const hints = (name: string) => tools.find((t) => t.name === name)?.annotations;
+      expect(hints("get_transcript")?.readOnlyHint).toBe(true);
+      expect(hints("delete_lesson")?.destructiveHint).toBe(true);
+      expect(hints("add_card")?.readOnlyHint).toBe(false);
       const audioUrl = tools.find((t) => t.name === "get_audio_url");
       expect(audioUrl?.description).not.toMatch(/get_audio_clip/);
       const library = tools.find((t) => t.name === "list_library");

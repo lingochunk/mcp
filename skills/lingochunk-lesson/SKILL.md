@@ -45,7 +45,8 @@ the user to add the LingoChunk MCP server (see the plugin README) and stop.
 
 ## Workflow
 
-1. **Pull the slice.** `get_transcript` with the chosen range. Only
+1. **Pull the slice.** `get_transcript` with the chosen range (it answers in
+   pages: follow `next_from_sentence` until it is null). Only
    `transcript_state: "ready"` is usable. Keep each sentence's `position`,
    `text`, `translation`, `speaker`, and its `start`/`end` seconds - the
    document references sentences BY POSITION and must quote `text` VERBATIM

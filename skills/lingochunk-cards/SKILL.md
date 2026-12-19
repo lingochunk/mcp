@@ -35,8 +35,13 @@ item and say so.
    when you are confident.
 4. **Read the response.** `problems[]` lists degradations
    (`focus_span_no_timings`, `context_position_unknown`, ...). Fix what you
-   can and resend - the same headword updates in place (`created: false`),
-   so a correction never duplicates a card.
+   can and resend: the same headword is never duplicated. A correction
+   CHANGES a stored card, so name what you read: pass `expected_versions`
+   mapping each id in the answer's `card_ids` to its entry in `versions`
+   (e.g. `{"12": 0, "13": 0}`). The card is rewritten in place and keeps its
+   review history. Without them the change is refused (409 `stale_card`,
+   which names the stored versions); changing a card also needs a plan with
+   card editing (403 `not_in_plan` otherwise - then leave the card as is).
 5. Report to the user what was added, kind by kind, and anything skipped.
 
 ## Choosing a kind

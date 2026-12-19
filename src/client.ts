@@ -9,10 +9,26 @@ export class ApiError extends Error {
     readonly detail: string,
     readonly retryAfter?: number,
     readonly code?: string,
+    /** The plan key a 403 ``not_in_plan`` would need (X-Plan-Feature). */
+    readonly planFeature?: string,
+    /** A 409 ``stale_card``'s stored cards as ``id=version`` pairs
+     *  (X-Card-Versions), to resend as add_card's expected_versions. */
+    readonly cardVersions?: string,
   ) {
     super(`LingoChunk API ${status}: ${detail}`);
     this.name = "ApiError";
   }
+}
+
+/** Response headers a refusal names its remedy in. Only short header values
+ *  are kept: they are echoed into the tool message. */
+const PLAN_FEATURE_HEADER = "x-plan-feature";
+const CARD_VERSIONS_HEADER = "x-card-versions";
+const MAX_REMEDY_HEADER = 500;
+
+function remedyHeader(res: Response, name: string): string | undefined {
+  const value = res.headers.get(name)?.trim();
+  return value && value.length <= MAX_REMEDY_HEADER ? value : undefined;
 }
 
 /** A binary audio clip plus the media type the server reported. */
@@ -171,6 +187,8 @@ export interface LessonTranslationSource {
   level: string | null;
   /** Echo verbatim as the PUT's base_version. */
   version: string;
+  /** Echo verbatim as the PUT's source_fingerprint (64 hex characters). */
+  source_fingerprint: string;
   sibling_exists: boolean;
   sibling_submission_id: string | null;
   sibling_status: string | null;
@@ -292,6 +310,8 @@ export type QueryValue = string | number | boolean | undefined | null;
 
 /** How long any single request may take before we abort it. */
 export const REQUEST_TIMEOUT_MS = 30_000;
+/** An upload sends the whole file: allow it far longer than a read. */
+export const UPLOAD_TIMEOUT_MS = 15 * 60_000;
 /** Refuse to buffer a clip larger than this (a runaway or wrong endpoint). */
 export const MAX_CLIP_BYTES = 25 * 1024 * 1024;
 /** Never read more than this much of an error body into the message. */
@@ -334,7 +354,7 @@ export function formatDetail(detail: unknown): string | undefined {
     // errorResult does not print the braces. Any other object is stringified.
     const message = (detail as { message?: unknown }).message;
     const header = typeof message === "string" ? message.trim() : "";
-    // An invalid_document detail (submit_guided_lesson's 422) also carries an
+    // An invalid_document detail (submit_lesson_section's 422) also carries an
     // `errors` list of EVERY problem at once (the validate_lesson philosophy).
     // Surface each on its own line so the agent can fix them all in one pass,
     // never as a single "[object Object]".
@@ -523,6 +543,8 @@ export class LingoChunkClient {
       detail,
       Number.isFinite(retryAfter) ? retryAfter : undefined,
       code,
+      remedyHeader(res, PLAN_FEATURE_HEADER),
+      remedyHeader(res, CARD_VERSIONS_HEADER),
     );
   }
 
@@ -893,6 +915,8 @@ export class LingoChunkClient {
     language: string,
     body: {
       base_version: string;
+      source_fingerprint?: string;
+      replace_edited?: boolean;
       generator?: TranslatorGenerator;
       units: TranslationUnitPut[];
     },
@@ -1070,4 +1094,86 @@ export class LingoChunkClient {
       body,
     );
   }
+
+  // --- Study record, uploads and lesson helpers (0.15.0) ------------------
+
+  /** The token holder's own study record: today, the streak, the totals, a
+   *  window of days and the learner's study settings (stats:read). */
+  getStudyStats(): Promise<unknown> {
+    return this.getJson("/stats/overview");
+  }
+
+  /** Processing status of one of the caller's own submissions: the poll
+   *  target after an upload (submissions:write). */
+  getSubmissionStatus(submissionId: string): Promise<unknown> {
+    return this.getJson(
+      `/submissions/${encodeURIComponent(submissionId)}/status`,
+    );
+  }
+
+  /** The collections the caller may publish an upload to (submissions:write). */
+  listCollections(): Promise<unknown> {
+    return this.getJson("/collections");
+  }
+
+  /** Resolve transcript quotes to word-precise, padded audio windows for
+   *  lesson blocks. Stores nothing (lessons:write). */
+  resolveAudio(body: {
+    submission_id: string;
+    spans: { quote: string; near_position?: number }[];
+  }): Promise<unknown> {
+    return this.postJson("/lessons/resolve-audio", body);
+  }
+
+  /** A short-lived URL that opens an HTML lesson (owner only). */
+  getLessonViewUrl(lessonId: string): Promise<unknown> {
+    return this.getJson(`/lessons/${encodeURIComponent(lessonId)}/view-url`);
+  }
+
+  /** Upload a recording (or a video file, kept for its audio) from a local
+   *  path and queue it for processing. The Idempotency-Key makes a retry of
+   *  the same upload safe: the server answers a repeat with the first answer
+   *  and never charges it twice. */
+  async createSubmission(
+    file: { path: string; name: string; type: string },
+    fields: Record<string, string | undefined>,
+    idempotencyKey: string,
+  ): Promise<unknown> {
+    const form = new FormData();
+    form.set("audio", await fileBlob(file.path, file.type), file.name);
+    for (const [key, value] of Object.entries(fields)) {
+      if (value !== undefined && value !== "") form.set(key, value);
+    }
+    const headers = this.authHeaders("application/json");
+    headers["Idempotency-Key"] = idempotencyKey;
+    const res = await fetch(this.buildUrl("/submissions"), {
+      method: "POST",
+      headers,
+      body: form,
+      signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS),
+    });
+    if (!res.ok) {
+      await this.raiseForStatus(res);
+    }
+    return (await res.json()) as unknown;
+  }
+}
+
+/** A file as a Blob that is read from disk as it is sent, never held in
+ *  memory whole (an hour of video can be gigabytes). Node has this from
+ *  19.8; on older Node the upload is refused rather than read into memory. */
+async function fileBlob(filePath: string, type: string): Promise<Blob> {
+  const fsModule = await import("node:fs");
+  const openAsBlob = (
+    fsModule as unknown as {
+      openAsBlob?: (p: string, o?: { type?: string }) => Promise<Blob>;
+    }
+  ).openAsBlob;
+  if (!openAsBlob) {
+    throw new Error(
+      `upload_episode needs Node.js 20 or later (this is ${process.version}); ` +
+        "or upload the file in the LingoChunk app.",
+    );
+  }
+  return openAsBlob(filePath, { type });
 }

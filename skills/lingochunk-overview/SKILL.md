@@ -20,7 +20,9 @@ guide is the menu of what to offer.
   rules live. Areas marked "no guide" need no preparation.
 - If a tool answers 403 naming a scope, the connection was granted narrow
   permissions: tell the user to reconnect (or mint a token with that scope)
-  via LingoChunk -> Settings -> API tokens.
+  via LingoChunk -> Settings -> Connected apps. A 403 `not_in_plan` is
+  different: the user's plan lacks the feature, and a new token will not
+  help.
 
 ## The menu
 
@@ -31,9 +33,11 @@ For every learner:
    up, grounded in the user's own data.
    Example: *"Talk me through yesterday's episode and explain the tricky
    bits."*
-2. **Check words and quiz** (no guide) - the user's vocabulary with live
-   maturity states: known, learning, new, due.
-   Example: *"Which of my German words are due today? Quiz me on them."*
+2. **Check words, progress and quiz** (no guide) - the user's vocabulary
+   with live maturity states (known, learning, new, due), and their study
+   record: today's goal, the streak, lifetime totals.
+   Example: *"Which of my German words are due today? Quiz me on them."* or
+   *"How is my streak going?"*
 3. **Build a lesson** (topic `lesson`) - a coursebook-style lesson the app
    renders natively: real-audio exercises, gap-fills, dictation, shadowing,
    one grammar point, an AI tutor, an offline worksheet download.
@@ -64,15 +68,19 @@ For every learner:
    glossed in easier A2 German).
    Example: *"Add Polish and Turkish to episode 12."* or *"Make a simplified
    German (A2) version of it."*
+9. **Upload an episode** (no guide; only when this server runs on the
+   user's own computer, where `upload_episode` is offered) - send an audio
+   or video file to the library and follow it until it is ready.
+   Example: *"Upload ~/Downloads/podcast-42.mp3 as a B1 Spanish episode."*
 
 For creators (per-account features):
 
-9. **Creator notes** (topic `annotations`) - short notes pinned to the exact
+10. **Creator notes** (topic `annotations`) - short notes pinned to the exact
    idioms, fixed phrases and cultural references in the transcript; followers
    see them as highlights with a note sheet, and as note cards.
    Example: *"Annotate the useful expressions in episode 12 for my
    students."*
-10. **Publish to an audience** (topic `lesson`) - lessons save private by
+11. **Publish to an audience** (topic `lesson`) - lessons save private by
    default; saving with visibility `public` surfaces one to everyone who can
    view the episode, e.g. followers of the creator's channel.
    Example: *"Build a lesson from episode 12 and publish it to my channel."*
@@ -85,7 +93,7 @@ For creators (per-account features):
 - The app renders lessons natively with the real episode audio and live word
   knowledge; nothing here generates synthetic speech.
 - Composition runs on this agent; it never spends LingoChunk's AI budget.
-- The connection is revocable at any time in Settings -> API tokens.
+- The connection is revocable at any time in Settings -> Connected apps.
 - Creators get the full picture (setup, workflows, best practices, example
   prompts) in the creator guide:
   https://github.com/lingochunk/mcp/blob/main/docs/creator-guide.md

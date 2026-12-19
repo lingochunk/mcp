@@ -339,22 +339,21 @@ Flow for one lesson:
 
 1. `get_lesson` for full context (always read the whole document first).
 2. `get_lesson_translation_source(lesson_id, language)` - the units, the
-   sibling state and the `version` token.
+   sibling state, the `version` token and the `source_fingerprint`.
 3. Translate the units (rules below), then
-   `put_lesson_translation(lesson_id, language, base_version=version, units)`.
+   `put_lesson_translation(lesson_id, language, base_version=version,
+   source_fingerprint=source_fingerprint, units)`. Always echo both tokens
+   verbatim; a lesson in a course is refused without the fingerprint.
 4. On 400, EVERY problem is listed (coverage or per-unit); fix them all and
-   retry once. On 409 `stale_document`, the master changed: re-fetch the
-   source and re-translate what moved.
+   retry once. On 409 `stale_document` or `stale_source`, the master changed:
+   re-fetch the source and re-translate what moved.
 
 Flow for a lesson path: `get_lesson_path_translation_source` first;
 `put_lesson_path_translation` with the plan units and the source's
 `plan_version` as `base_version` (once, before any section); then translate
 each section's `master_lesson_id` through steps 1-3 above and submit with
 `put_lesson_section_translation(section_index=<the section's index FIELD>,
-base_version=<that lesson's version>)`. (These three were named
-`get_guided_translation_source`, `put_guided_plan_translation` and
-`put_guided_section_translation` before 0.14.0; the old names still work as
-deprecated aliases.) Pair plan units with sections by
+base_version=<that lesson's version>)`. Pair plan units with sections by
 each section's `unit_path_prefix`, never by its `index` (they can differ).
 Sections go in any order; a section already translated is improved via
 `update_lesson`, never re-submitted.
@@ -388,7 +387,8 @@ Sections go in any order; a section already translated is improved via
 Editions keep their lineage (`parent_lesson_id`), so re-running a
 translation REPLACES an unedited machine edition in place (progress
 survives); a hand-edited edition is protected (`translated_copy_edited`) -
-improve it with `update_lesson` instead.
+improve it with `update_lesson` instead. Only when the user asks to replace
+the hand edit, resend with `replace_edited=true` (the edit is lost).
 
 Two more rules of the road:
 
