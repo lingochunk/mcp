@@ -41,7 +41,8 @@ the multi-lesson planning on top.
 ## Workflow
 
 1. **Inventory the source.** `list_library` to find the episode(s). For each,
-   pull the shape: `get_transcript` (sentence positions, timings, speakers) and
+   pull the shape: `get_transcript` (sentence positions, timings, speakers; a
+   long episode comes in pages, so follow `next_from_sentence`) and
    `get_vocabulary` (what is known vs learning/new/due). You are looking for
    natural seams - scene changes, topic shifts, a run of sentences that share a
    grammar pattern - and for which grammar points the material can actually

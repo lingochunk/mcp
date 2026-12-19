@@ -9,6 +9,11 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { ApiError, type LingoChunkClient, type QueryValue } from "./client.js";
 import type { Config } from "./config.js";
 import { GUIDES, GUIDE_TOPICS, type GuideTopic } from "./generated/guides.js";
+import {
+  pageTranscript,
+  transcriptQuery,
+  type ApiTranscriptSlice,
+} from "./transcript.js";
 
 /** card.v1 kinds (POST /cards with format=card.v1). Mirrors the server's
  *  CardKindV1 / CARD_V1_BLUR_KINDS in lingochunk_shared.models.public_v1. */
@@ -60,9 +65,11 @@ export const CREDIT_POINTER =
   " When you quote a line from such an episode, cite its `credit` (null on " +
   "the user's own material) as get_transcript and search_examples describe.";
 
-/** Format a successful JSON result as a single text block. */
+/** Format a successful JSON result as a single text block. Compact, not
+ *  indented: indentation is a fifth or more of a list's size, and every
+ *  client reads compact JSON as well. */
 function jsonResult(value: unknown): CallToolResult {
-  return { content: [{ type: "text", text: JSON.stringify(value, null, 2) }] };
+  return { content: [{ type: "text", text: JSON.stringify(value) }] };
 }
 
 /** AbortSignal.timeout rejects with a DOMException named "TimeoutError" (a
@@ -699,22 +706,54 @@ export function registerTools(
         "Fetch a submission's transcript: timestamped sentences with " +
         "translations. Sliceable by sentence-position range (from_sentence/" +
         "to_sentence) or time range in seconds (from_time/to_time) so you can " +
-        "pull an excerpt instead of a whole episode. Each sentence also carries " +
-        "a stable 'sentence_id' and its 'display' string, which the annotation " +
-        "tools use to anchor creator notes (offsets are Unicode code points into " +
-        "'display'). transcript_state tells you if it is ready, still " +
-        "processing, or unavailable." +
+        "pull an excerpt instead of a whole episode. The answer comes in " +
+        "PAGES that fit one tool result (roughly ten minutes of speech; " +
+        "less in scripts like Chinese): 'returned' says which positions this page " +
+        "holds and 'next_from_sentence' where the next page starts (null " +
+        "when the range is done) - call again with from_sentence set to it " +
+        "and the same to_sentence/to_time. Read only as many pages as the " +
+        "task needs. By default each sentence carries position, start/end " +
+        "(s), speaker, text, translation and, where set, its own lang and " +
+        "source_url; detail='full' adds the stable 'sentence_id' and the " +
+        "'display' string the annotation tools anchor to (offsets are " +
+        "Unicode code points into 'display'), in smaller pages. " +
+        "transcript_state tells you if it is ready, still processing, or " +
+        "unavailable." +
         CREDIT_CITATION_TRANSCRIPT,
       inputSchema: {
         submission_id: z.string().min(1).describe("The submission id."),
-        from_sentence: z.number().int().min(1).optional(),
-        to_sentence: z.number().int().min(1).optional(),
+        from_sentence: z
+          .number()
+          .int()
+          .min(1)
+          .optional()
+          .describe("First sentence position (inclusive); a page's next_from_sentence."),
+        to_sentence: z
+          .number()
+          .int()
+          .min(1)
+          .optional()
+          .describe("Last sentence position (inclusive)."),
         from_time: z.number().min(0).optional().describe("Start of window (s)."),
         to_time: z.number().min(0).optional().describe("End of window (s)."),
+        detail: z
+          .enum(["compact", "full"])
+          .optional()
+          .describe(
+            "'compact' (default) for reading, quoting and cards; 'full' adds " +
+              "sentence_id and display, for creator annotations.",
+          ),
       },
     },
-    async ({ submission_id, ...rest }) =>
-      runJson(() => client.getTranscript(submission_id, params(rest))),
+    async ({ submission_id, detail, ...range }) =>
+      runResult(async () => {
+        const { query, cappedTo } = transcriptQuery(range);
+        const slice = (await client.getTranscript(
+          submission_id,
+          params(query),
+        )) as ApiTranscriptSlice;
+        return jsonResult(pageTranscript(slice, detail ?? "compact", cappedTo));
+      }),
   );
 
   server.registerTool(

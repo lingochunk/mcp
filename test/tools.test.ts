@@ -2395,8 +2395,15 @@ describe("the creator credit", () => {
       credit,
     };
     mockFetch(jsonResponse(body));
-    const result = await call("get_transcript", { submission_id: "s1" });
-    expect(JSON.parse(textOf(result))).toEqual(body);
+    const compact = JSON.parse(textOf(await call("get_transcript", { submission_id: "s1" })));
+    expect(compact.credit).toEqual(credit);
+    expect(compact.sentences[0].source_url).toBe(body.sentences[0]!.source_url);
+    mockFetch(jsonResponse(body));
+    const full = JSON.parse(
+      textOf(await call("get_transcript", { submission_id: "s1", detail: "full" })),
+    );
+    expect(full.credit).toEqual(credit);
+    expect(full.sentences).toEqual(body.sentences);
   });
 
   it("search_examples passes each hit's credit, with its moment, through", async () => {
@@ -2598,5 +2605,42 @@ describe("keeping up with the API's refusals and new fields", () => {
       }),
     );
     expect(text).toContain(hint);
+  });
+});
+
+describe("get_transcript pages", () => {
+  it("caps an open request and passes the time window through untouched", async () => {
+    mockFetch(jsonResponse({ transcript_state: "ready", total_sentences: 0, sentences: [] }));
+    await call("get_transcript", { submission_id: "s1" });
+    expect(lastUrl).toContain("to_sentence=600");
+    mockFetch(jsonResponse({ transcript_state: "ready", total_sentences: 0, sentences: [] }));
+    await call("get_transcript", { submission_id: "s1", from_time: 60, to_time: 120 });
+    expect(lastUrl).toContain("from_time=60");
+    expect(lastUrl).toContain("to_time=120");
+    expect(lastUrl).not.toContain("to_sentence");
+  });
+
+  it("answers in compact JSON with the paging fields", async () => {
+    mockFetch(
+      jsonResponse({
+        submission_id: "s1",
+        transcript_state: "ready",
+        total_sentences: 2,
+        sentences: [
+          { position: 1, text: "Hallo.", translation: "Hello.", start: 0.2, end: 1.1, lang: "de", sentence_id: "a", display: "Hallo." },
+          { position: 2, text: "Tschüss.", translation: "Bye.", start: 1.2, end: 2, lang: "de", sentence_id: "b", display: "Tschüss." },
+        ],
+      }),
+    );
+    const text = textOf(await call("get_transcript", { submission_id: "s1" }));
+    expect(text).not.toContain("\n");
+    const page = JSON.parse(text);
+    expect(page.next_from_sentence).toBeNull();
+    expect(page.returned).toEqual({ from_sentence: 1, to_sentence: 2, count: 2 });
+    expect(page.sentences[0]).not.toHaveProperty("sentence_id");
+  });
+
+  it("tells the annotation tools' user to ask for detail='full'", () => {
+    expect(tools.get("get_transcript")!.description).toContain("detail='full'");
   });
 });

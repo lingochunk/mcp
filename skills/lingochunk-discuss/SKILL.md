@@ -27,6 +27,8 @@ the LingoChunk MCP server (see the plugin README) and stop.
 
 2. **Fetch the slice.** `get_transcript(submission_id, from_sentence/to_sentence
    or from_time/to_time)`. Check `transcript_state`: only `ready` has content.
+   A long slice comes in pages; fetch the next one (`next_from_sentence`) only
+   when the conversation reaches it.
 
 3. **Work through it.** Go sentence by sentence (or in small groups):
    - Show the target-language sentence and its translation. When the slice

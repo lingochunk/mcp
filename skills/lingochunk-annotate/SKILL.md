@@ -80,10 +80,12 @@ miss the meaning:
    `count` vs `max_annotations`, and read the existing notes' `selected_text` so
    you do not duplicate them. A note with `stale: true` was left dangling by a
    later transcript edit - offer to replace or `delete_annotation` it.
-2. **Pull the transcript.** `get_transcript(submission_id, ...)` (slice by
-   sentence or time range for a long episode). Only `transcript_state: "ready"`
-   is usable. Each sentence carries a stable `sentence_id` and its `display`
-   string - both are what you anchor to.
+2. **Pull the transcript.** `get_transcript(submission_id, ..., detail="full")`
+   (slice by sentence or time range for a long episode). Only
+   `transcript_state: "ready"` is usable. `detail="full"` gives each sentence
+   its stable `sentence_id` and its `display` string - both are what you anchor
+   to; the default compact answer leaves them out. A long range comes in pages:
+   carry on from `next_from_sentence` until it is null.
 3. **Select the expressions** worth a note using the rules above. Prefer depth
    over breadth: the twenty phrases a learner would actually stumble on beat
    forty obvious ones.
