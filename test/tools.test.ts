@@ -227,6 +227,24 @@ describe("tool registration", () => {
     expect(tools.get("add_card")!.annotations!.readOnlyHint).toBe(false);
   });
 
+  it("marks a tool by the most one call can do", () => {
+    // Can replace what is there: a stored card, a draft's sentences.
+    for (const name of ["add_card", "put_language_translations", "put_lesson_translation"]) {
+      expect(tools.get(name)!.annotations!.destructiveHint, name).toBe(true);
+    }
+    // Can reach other people: a public lesson or its edition, a creator's note.
+    for (const name of [
+      "save_lesson",
+      "update_lesson",
+      "put_lesson_translation",
+      "submit_lesson_section",
+      "create_annotation",
+      "update_annotation",
+    ]) {
+      expect(tools.get(name)!.annotations!.openWorldHint, name).toBe(true);
+    }
+  });
+
   // The folded put_guided_translation was split into the per-endpoint plan and
   // section tools (0.12.0); a description that still names it sends the agent
   // after a tool the server does not register. Neither replacement name
@@ -796,6 +814,74 @@ describe("write tools", () => {
       const payload = JSON.parse(textOf(await p));
       expect(payload.status).toBe("ready");
       expect(payload.download_url).toBe("https://r2/d.apkg");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  /** A fetch that answers each URL after `delayMs(url)` of fake time, so a
+   *  test can play a slow API against the call's budget. */
+  function slowFetch(answer: (url: string) => unknown, delayMs: (url: string) => number) {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        (input: string | URL) =>
+          new Promise<Response>((resolve) => {
+            const url = String(input);
+            setTimeout(() => resolve(jsonResponse(answer(url))), delayMs(url));
+          }),
+      ),
+    );
+  }
+
+  it("a polled call answers within its 40 s budget however slowly the API answers", async () => {
+    vi.useFakeTimers();
+    try {
+      // Codex's timings: the POST takes 10 s and every status 29 s; before,
+      // the call returned at 70 s, past a 60 s client limit.
+      slowFetch(
+        (url) => (url.endsWith("/export") ? { status: "queued" } : { status: "pending" }),
+        (url) => (url.endsWith("/export") ? 10_000 : 29_000),
+      );
+      const began = Date.now();
+      let doneAt = 0;
+      const p = call("export_anki_deck", { deck_id: 9 }).then((r) => {
+        doneAt = Date.now();
+        return r;
+      });
+      await vi.advanceTimersByTimeAsync(60_000);
+      const payload = JSON.parse(textOf(await p));
+      expect(payload.status).toBe("pending");
+      expect(doneAt - began).toBeLessThanOrEqual(40_000);
+
+      // The planner: a 29 s POST, then 29 s polls; before, 89 s.
+      slowFetch(
+        (url) => (url.includes("/jobs/") ? { status: "running" } : { job_id: "j1" }),
+        () => 29_000,
+      );
+      const planBegan = Date.now();
+      let planDoneAt = 0;
+      const q = call("plan_lesson_path", { submission_id: "s1" }).then((r) => {
+        planDoneAt = Date.now();
+        return r;
+      });
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(JSON.parse(textOf(await q)).status).toBe("pending");
+      expect(planDoneAt - planBegan).toBeLessThanOrEqual(40_000);
+
+      // A planner POST slower than the whole budget still answers in time.
+      slowFetch(() => ({ job_id: "j2" }), () => 50_000);
+      const slowBegan = Date.now();
+      let slowDoneAt = 0;
+      const r = call("plan_lesson_path", { submission_id: "s1" }).then((res) => {
+        slowDoneAt = Date.now();
+        return res;
+      });
+      await vi.advanceTimersByTimeAsync(60_000);
+      const slow = JSON.parse(textOf(await r));
+      expect(slow.status).toBe("pending");
+      expect(slow.message).toContain("get_lesson_path");
+      expect(slowDoneAt - slowBegan).toBeLessThanOrEqual(40_000);
     } finally {
       vi.useRealTimers();
     }
@@ -2729,6 +2815,23 @@ describe("study record, uploads and lesson helpers", () => {
     expect(uploadKey("/a/ep.mp3", 100, 1_700_000_000_000, { level: "B2" })).not.toBe(base);
     expect(uploadKey("/a/ep.mp3", 101, 1_700_000_000_000, { level: "B1" })).not.toBe(base);
     expect(uploadKey("/a/ep.mp3", 100, 1_700_000_001_000, { level: "B1" })).not.toBe(base);
+    // A setting left out and its default sent give the same key.
+    const bare = uploadKey("/a/ep.mp3", 100, 1_700_000_000_000, { native_language: "en" });
+    expect(
+      uploadKey("/a/ep.mp3", 100, 1_700_000_000_000, {
+        native_language: "en",
+        learning_language: "auto",
+        level: "A2",
+        level_chosen: "false",
+        title: "ep.mp3",
+        notify: "false",
+        enrichment_mode: "server",
+        lesson_production: "none",
+      }),
+    ).toBe(bare);
+    expect(
+      uploadKey("/a/ep.mp3", 100, 1_700_000_000_000, { native_language: "en", notify: "true" }),
+    ).not.toBe(bare);
   });
 
   it("upload_episode refuses a path that is not a file, before any request", async () => {

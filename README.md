@@ -26,17 +26,20 @@ required, everything happens by talking to an AI assistant.
 
 Forty-six tools (forty-four on the hosted server, which cannot read or write
 files on your computer). Twenty-one read from your account; twenty-one write
-to it, seven of them replacing or deleting something; four help you compose
+to it, ten of them able to replace or delete something; four help you compose
 and store nothing: `whats_possible` answers "what can I do here?" with a
 short menu and an example prompt per area, `get_authoring_guide` serves the
 full authoring craft guides so remote clients that never see the skills still
 compose good lessons, cards and annotations, and `validate_lesson` and
 `resolve_audio` check a draft before you save it.
 
-Every tool carries MCP annotations saying whether it only reads
-(`readOnlyHint`), replaces or deletes (`destructiveHint`), or can publish
-beyond your account (`openWorldHint`), so clients that ask before a write
-(ChatGPT, Codex, Claude's permission settings) ask only where it matters.
+Every tool carries MCP annotations, set by the most one call can do: whether
+it only reads (`readOnlyHint`), can replace or delete something that is there
+(`destructiveHint`: changing a card, editing a lesson, re-sending a
+translation), or can reach other people (`openWorldHint`: a public lesson, a
+creator's note on an episode, an upload into a collection). Clients that ask
+before a write (ChatGPT, Codex, Claude's permission settings) use them to
+decide when to ask.
 
 | Tool | Scope | What it does |
 |---|---|---|
@@ -49,7 +52,7 @@ beyond your account (`openWorldHint`), so clients that ask before a write
 | `search_examples` | `content:read` | Example sentences across your library, by word (`lemma`) or text (`q`). A capped sample, not exhaustive. |
 | `get_audio_clip` | `content:read` | Cuts a short native-audio snippet, **saves it to a local file**, and returns `{path, media_type, size_bytes}` for embedding in lessons. Local server only. |
 | `get_study_stats` | `stats:read` | Your study record: today against your daily goal, the streak, lifetime totals, a day-by-day window and your study settings. |
-| `upload_episode` | `submissions:write` | Uploads an audio or video file **from your computer** for processing (optionally into a collection you own). Retrying the same file is safe: it returns the first upload, never a second charge. Local server only. |
+| `upload_episode` | `submissions:write` | Uploads an audio or video file **from your computer** for processing (optionally into a collection you own). Retrying the same file with the same settings within a day returns the first upload instead of a second charge. Local server only; needs Node.js 20 or later. |
 | `get_submission_status` | `submissions:write` | An upload's processing status (step, progress, errors, detected languages): poll it until `ready`. |
 | `list_collections` | `submissions:write` | The collections you can publish an upload to. |
 | `get_authoring_guide` | none | Returns the full craft guide for `topic` (`overview`, `lesson`, `course`, `cards`, `annotations`, `add-language`, `discuss`, `guided`, `skill-author`) - the same content as the bundled skills, embedded in the package so remote clients get it too. Call it before composing. |
@@ -172,7 +175,8 @@ call itself before composing.
 
 ## Prerequisites
 
-- Node.js >= 18.
+- Node.js >= 18 for a local server (20 or later to upload episodes with
+  `upload_episode`).
 - For the hosted server (Option C): nothing. You sign in with your
   LingoChunk account when the client asks.
 - For a local server (Options A and B): Node.js >= 18 and a LingoChunk

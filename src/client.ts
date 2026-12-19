@@ -354,7 +354,7 @@ export function formatDetail(detail: unknown): string | undefined {
     // errorResult does not print the braces. Any other object is stringified.
     const message = (detail as { message?: unknown }).message;
     const header = typeof message === "string" ? message.trim() : "";
-    // An invalid_document detail (submit_guided_lesson's 422) also carries an
+    // An invalid_document detail (submit_lesson_section's 422) also carries an
     // `errors` list of EVERY problem at once (the validate_lesson philosophy).
     // Surface each on its own line so the agent can fix them all in one pass,
     // never as a single "[object Object]".
@@ -1159,8 +1159,9 @@ export class LingoChunkClient {
   }
 }
 
-/** A file as a Blob without reading it into memory where Node can (19.8+);
- *  older Node reads it whole. */
+/** A file as a Blob that is read from disk as it is sent, never held in
+ *  memory whole (an hour of video can be gigabytes). Node has this from
+ *  19.8; on older Node the upload is refused rather than read into memory. */
 async function fileBlob(filePath: string, type: string): Promise<Blob> {
   const fsModule = await import("node:fs");
   const openAsBlob = (
@@ -1168,7 +1169,11 @@ async function fileBlob(filePath: string, type: string): Promise<Blob> {
       openAsBlob?: (p: string, o?: { type?: string }) => Promise<Blob>;
     }
   ).openAsBlob;
-  if (openAsBlob) return openAsBlob(filePath, { type });
-  const data = await fsModule.promises.readFile(filePath);
-  return new Blob([data], { type });
+  if (!openAsBlob) {
+    throw new Error(
+      `upload_episode needs Node.js 20 or later (this is ${process.version}); ` +
+        "or upload the file in the LingoChunk app.",
+    );
+  }
+  return openAsBlob(filePath, { type });
 }

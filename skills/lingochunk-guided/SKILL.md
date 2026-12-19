@@ -19,12 +19,10 @@ same, and quality is guaranteed to match or beat the internal writer.
 Uses the `lingochunk` MCP tools. If they are not available, tell the user to add
 the LingoChunk MCP server (see the plugin README) and stop.
 
-> **Tool names changed in 0.14.0.** A lesson path used to be called a guided
-> path, and the tools were named after it. Use the names in this skill. The old
-> `plan_guided_path`, `get_guided_path`, `get_guided_writer_brief` and
-> `submit_guided_lesson` still work as deprecated aliases of the same
-> endpoints, and will be removed in a future release. The `guided:read` and
-> `guided:write` SCOPES are unchanged - existing tokens keep working.
+> **Tool names.** A lesson path used to be called a guided path. Use the
+> names in this skill: the old `guided_*` tool names were removed in 0.15.0.
+> The `guided:read` and `guided:write` SCOPES are unchanged - existing tokens
+> keep working.
 
 ## When to use
 

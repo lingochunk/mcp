@@ -268,6 +268,38 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+/** What untilDeadline answers when the deadline came first. */
+const OUT_OF_TIME = Symbol("out of time");
+
+/** Wait for one request until `deadline` and no longer. A request can take up
+ *  to REQUEST_TIMEOUT_MS on its own, so without this a poll that starts just
+ *  before the deadline could hold the tool call past the client's limit. A
+ *  request left behind finishes on its own timeout and its answer is dropped;
+ *  every request polled here is safe to repeat. */
+async function untilDeadline<T>(
+  request: () => Promise<T>,
+  deadline: number,
+): Promise<T | typeof OUT_OF_TIME> {
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) return OUT_OF_TIME;
+  const pending = request();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<typeof OUT_OF_TIME>((resolve) => {
+    timer = setTimeout(() => resolve(OUT_OF_TIME), remaining);
+  });
+  try {
+    return await Promise.race([pending, late]);
+  } finally {
+    clearTimeout(timer);
+    pending.catch(() => undefined);
+  }
+}
+
+/** Sleep the poll interval, or less when the deadline is nearer. */
+function pollPause(deadline: number): Promise<void> {
+  return sleep(Math.max(0, Math.min(POLL_INTERVAL_MS, deadline - Date.now())));
+}
+
 /** POST the export, absorbing a 429 by sleeping for Retry-After (capped by the
  *  remaining budget) and retrying rather than aborting the whole tool. Returns
  *  false only when the budget runs out mid-backoff. A 400/403/etc bubbles up. */
@@ -278,8 +310,7 @@ async function triggerExport(
 ): Promise<boolean> {
   for (;;) {
     try {
-      await client.exportDeck(deckId);
-      return true;
+      return (await untilDeadline(() => client.exportDeck(deckId), deadline)) !== OUT_OF_TIME;
     } catch (err) {
       if (!(err instanceof ApiError) || err.status !== 429) throw err;
       const remaining = deadline - Date.now();
@@ -307,12 +338,21 @@ async function exportAndPoll(
     return jsonResult({
       status: "pending",
       message:
-        "Rate limited before the export could start; call export_anki_deck " +
-        "again shortly.",
+        "The export has not started yet (rate limited or slow to answer); " +
+        "call export_anki_deck again shortly.",
     });
   }
+  const stillGenerating = () =>
+    jsonResult({
+      status: "pending",
+      message:
+        "Still generating. Call export_anki_deck again shortly to check " +
+        "status; it will not start a second job while one is in flight. Only " +
+        "re-trigger if a later call reports 'failed' or 'none'.",
+    });
   for (;;) {
-    const st = await client.exportDeckStatus(deckId);
+    const st = await untilDeadline(() => client.exportDeckStatus(deckId), deadline);
+    if (st === OUT_OF_TIME) return stillGenerating();
     if (st.status === "ready") {
       return jsonResult({ status: "ready", download_url: st.download_url });
     }
@@ -330,16 +370,8 @@ async function exportAndPoll(
           "trigger a fresh one.",
       });
     }
-    if (Date.now() >= deadline) {
-      return jsonResult({
-        status: "pending",
-        message:
-          "Still generating. Call export_anki_deck again shortly to check " +
-          "status; it will not start a second job while one is in flight. Only " +
-          "re-trigger if a later call reports 'failed' or 'none'.",
-      });
-    }
-    await sleep(POLL_INTERVAL_MS);
+    if (Date.now() >= deadline) return stillGenerating();
+    await pollPause(deadline);
   }
 }
 
@@ -354,11 +386,11 @@ async function commitDraft(
 ): Promise<string | null> {
   for (;;) {
     try {
-      const { job_id } = await client.commitTranslationDraft(
-        submissionId,
-        language,
+      const started = await untilDeadline(
+        () => client.commitTranslationDraft(submissionId, language),
+        deadline,
       );
-      return job_id;
+      return started === OUT_OF_TIME ? null : started.job_id;
     } catch (err) {
       if (!(err instanceof ApiError) || err.status !== 429) throw err;
       const remaining = deadline - Date.now();
@@ -391,19 +423,36 @@ async function commitAndPoll(
       status: "processing",
       language,
       message:
-        "Rate limited before the commit could start; call commit_language " +
-        "again shortly (a duplicate commit converges safely).",
+        "The commit has not started yet (rate limited or slow to answer); " +
+        "call commit_language again shortly (a duplicate commit converges " +
+        "safely).",
     });
   }
+  const stillApplying = () =>
+    jsonResult({
+      status: "processing",
+      language,
+      job_id: jobId,
+      message:
+        "Still applying. Call list_languages shortly to see the new " +
+        "sibling's status; do not re-commit unless it never appears.",
+    });
   for (;;) {
-    const job = await client.getJob(jobId);
+    const job = await untilDeadline(() => client.getJob(jobId), deadline);
+    if (job === OUT_OF_TIME) return stillApplying();
     if (job.status === "completed") {
       let siblingId: string | undefined;
       try {
-        const langs = await client.listSubmissionLanguages(submissionId);
-        siblingId = langs.languages.find(
-          (l) => l.language === language,
-        )?.submission_id;
+        // A few seconds past the budget at most: the job is done either way.
+        const langs = await untilDeadline(
+          () => client.listSubmissionLanguages(submissionId),
+          Math.max(deadline, Date.now() + 5_000),
+        );
+        if (langs !== OUT_OF_TIME) {
+          siblingId = langs.languages.find(
+            (l) => l.language === language,
+          )?.submission_id;
+        }
       } catch {
         // The apply succeeded; failing to resolve the sibling id is non-fatal.
       }
@@ -435,17 +484,8 @@ async function commitAndPoll(
           "call commit_language again to retry.",
       });
     }
-    if (Date.now() >= deadline) {
-      return jsonResult({
-        status: "processing",
-        language,
-        job_id: jobId,
-        message:
-          "Still applying. Call list_languages shortly to see the new " +
-          "sibling's status; do not re-commit unless it never appears.",
-      });
-    }
-    await sleep(POLL_INTERVAL_MS);
+    if (Date.now() >= deadline) return stillApplying();
+    await pollPause(deadline);
   }
 }
 
@@ -457,10 +497,20 @@ async function commitAndPoll(
 async function triggerPlan(
   client: LingoChunkClient,
   submissionId: string,
+  deadline: number,
 ): Promise<string | CallToolResult> {
   try {
-    const { job_id } = await client.planGuidedPath(submissionId);
-    return job_id;
+    const started = await untilDeadline(() => client.planGuidedPath(submissionId), deadline);
+    if (started === OUT_OF_TIME) {
+      return jsonResult({
+        status: "pending",
+        message:
+          "The planner was slow to answer. Call get_lesson_path in a minute; " +
+          "if no path appears, call plan_lesson_path again (a second call " +
+          "while one is planning is refused, not doubled).",
+      });
+    }
+    return started.job_id;
   } catch (err) {
     if (err instanceof ApiError && err.status === 409) {
       if (err.code === "plan_ready") {
@@ -493,12 +543,22 @@ async function planAndPoll(
   client: LingoChunkClient,
   submissionId: string,
 ): Promise<CallToolResult> {
-  const started = await triggerPlan(client, submissionId);
+  const deadline = Date.now() + POLL_BUDGET_MS;
+  const started = await triggerPlan(client, submissionId, deadline);
   if (typeof started !== "string") return started;
   const jobId = started;
-  const deadline = Date.now() + POLL_BUDGET_MS;
+  const stillPlanning = () =>
+    jsonResult({
+      status: "pending",
+      job_id: jobId,
+      message:
+        "Still planning (this usually takes 60-90s). Call get_lesson_path " +
+        "in a minute to read the sections; do not re-trigger unless it " +
+        "never appears.",
+    });
   for (;;) {
-    const job = await client.getJob(jobId);
+    const job = await untilDeadline(() => client.getJob(jobId), deadline);
+    if (job === OUT_OF_TIME) return stillPlanning();
     if (job.status === "completed") {
       return jsonResult({
         status: "ready",
@@ -516,17 +576,8 @@ async function planAndPoll(
         message: "Planning failed; call plan_lesson_path again to retry.",
       });
     }
-    if (Date.now() >= deadline) {
-      return jsonResult({
-        status: "pending",
-        job_id: jobId,
-        message:
-          "Still planning (this usually takes 60-90s). Call get_lesson_path " +
-          "in a minute to read the sections; do not re-trigger unless it " +
-          "never appears.",
-      });
-    }
-    await sleep(POLL_INTERVAL_MS);
+    if (Date.now() >= deadline) return stillPlanning();
+    await pollPause(deadline);
   }
 }
 
@@ -539,8 +590,11 @@ async function planAndPoll(
  *  act on them: ChatGPT asks the user to confirm every call to a tool not
  *  marked read-only, and Claude groups tools by them for permissions. Every
  *  tool has an entry (a test enforces it); an unknown name falls back to an
- *  ordinary write, the cautious default. openWorldHint is true only where a
- *  call can publish something beyond the user's own account. */
+ *  ordinary write, the cautious default. Each tool is marked by the most one
+ *  call can do: destructiveHint where it can replace or remove what is
+ *  there, openWorldHint where what it writes can reach other people (a
+ *  public lesson, a creator's notes on an episode, an upload into a
+ *  collection). */
 const READ: ToolAnnotations = {
   readOnlyHint: true,
   destructiveHint: false,
@@ -561,6 +615,7 @@ const REPLACE_OR_DELETE: ToolAnnotations = {
   openWorldHint: false,
 };
 const PUBLISH: ToolAnnotations = { ...WRITE, openWorldHint: true };
+const REPLACE_AND_PUBLISH: ToolAnnotations = { ...REPLACE_OR_DELETE, openWorldHint: true };
 
 export const TOOL_ANNOTATIONS: Readonly<Record<string, ToolAnnotations>> = {
   // Reading the account
@@ -592,25 +647,29 @@ export const TOOL_ANNOTATIONS: Readonly<Record<string, ToolAnnotations>> = {
   resolve_audio: READ,
   // Adding to the account (get_audio_clip writes a file on this computer)
   get_audio_clip: WRITE_REPEATABLE,
-  add_card: WRITE_REPEATABLE,
   export_anki_deck: WRITE_REPEATABLE,
   create_course: WRITE,
   add_language: WRITE,
-  put_language_translations: WRITE_REPEATABLE,
   commit_language: WRITE,
-  create_annotation: WRITE,
   plan_lesson_path: WRITE,
-  submit_lesson_section: WRITE,
   put_lesson_path_translation: WRITE,
   put_lesson_section_translation: WRITE,
-  // Can publish beyond the account (a public lesson, an upload into a
-  // collection)
+  // Can reach other people: a public lesson (a lesson-path part can be one),
+  // a creator's note on an episode, an upload into a collection
   save_lesson: PUBLISH,
+  submit_lesson_section: PUBLISH,
+  create_annotation: PUBLISH,
   upload_episode: PUBLISH,
-  // Replacing or deleting what is there
-  update_lesson: REPLACE_OR_DELETE,
-  update_annotation: REPLACE_OR_DELETE,
-  put_lesson_translation: REPLACE_OR_DELETE,
+  // Can replace what is there: a stored card (with expected_versions), a
+  // language draft's sentences
+  add_card: REPLACE_OR_DELETE,
+  put_language_translations: REPLACE_OR_DELETE,
+  // Can replace what other people see: a public lesson, its edition in
+  // another language, a creator's note
+  update_lesson: REPLACE_AND_PUBLISH,
+  put_lesson_translation: REPLACE_AND_PUBLISH,
+  update_annotation: REPLACE_AND_PUBLISH,
+  // Removing what is there
   delete_lesson: REPLACE_OR_DELETE,
   delete_course: REPLACE_OR_DELETE,
   delete_annotation: REPLACE_OR_DELETE,
@@ -637,19 +696,36 @@ function withAnnotations(server: McpServer): McpServer {
   });
 }
 
+/** What the API does with an upload setting that is left out, so that
+ *  leaving it out and sending it give the same key. */
+const UPLOAD_DEFAULTS: Readonly<Record<string, string>> = {
+  learning_language: "auto",
+  level: "A2",
+  level_chosen: "false",
+  notify: "false",
+  enrichment_mode: "server",
+  lesson_production: "none",
+};
+
 /** One upload's Idempotency-Key: the same file, unchanged, with the same
- *  settings gives the same key, so an agent's retry after a lost answer
- *  returns the first upload instead of making (and charging) a second. The
- *  server keeps a key for a day and accepts 16-64 characters of [A-Za-z0-9_-]. */
+ *  effective settings gives the same key, so an agent's retry after a lost
+ *  answer returns the first upload instead of making (and charging) a
+ *  second. A setting left out counts as its default (the title as the file's
+ *  name). The server keeps a key for a day and accepts 16-64 characters of
+ *  [A-Za-z0-9_-]. */
 export function uploadKey(
   filePath: string,
   size: number,
   mtimeMs: number,
   fields: Record<string, string | undefined>,
 ): string {
-  const settled = Object.keys(fields)
+  const defaults: Record<string, string> = {
+    ...UPLOAD_DEFAULTS,
+    title: path.basename(filePath),
+  };
+  const settled = [...new Set([...Object.keys(fields), ...Object.keys(defaults)])]
     .sort()
-    .map((k) => [k, fields[k] ?? null]);
+    .map((k) => [k, fields[k] || defaults[k] || null]);
   const digest = createHash("sha256")
     .update(JSON.stringify([filePath, size, Math.trunc(mtimeMs), settled]))
     .digest("hex");
