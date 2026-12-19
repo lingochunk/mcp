@@ -11,8 +11,10 @@ export Anki decks and save lessons. The app stays closed source; this repo is
 the client, the committed API spec, and the skills - and the skills are open to
 contributions (see [CONTRIBUTING.md](CONTRIBUTING.md)).
 
-> Install: `/plugin marketplace add lingochunk/lingochunk-mcp` in Claude Code (server
-> plus lesson skills), or `npx -y @lingochunk/mcp` as a standalone MCP server.
+> Install: connect any assistant to the hosted server `https://lingochunk.com/mcp`
+> and sign in (claude.ai, ChatGPT, Codex, Claude Code, ...), or
+> `/plugin marketplace add lingochunk/mcp` in Claude Code (server plus lesson
+> skills), or `npx -y @lingochunk/mcp` as a standalone MCP server.
 
 **A creator rather than a coder?** If you make audio (a podcast, a YouTube
 channel, classes) and want your episodes to become annotated transcripts,
@@ -22,11 +24,19 @@ required, everything happens by talking to an AI assistant.
 
 ## What it gives an agent
 
-Forty tools. Nineteen read from your account; nineteen write to it; two serve
-guidance: `whats_possible` answers "what can I do here?" with a short menu
-and an example prompt per area, and `get_authoring_guide` serves the full
-authoring craft guides so remote clients that never see the skills still
-compose good lessons, cards and annotations.
+Forty-six tools (forty-four on the hosted server, which cannot read or write
+files on your computer). Twenty-one read from your account; twenty-one write
+to it, seven of them replacing or deleting something; four help you compose
+and store nothing: `whats_possible` answers "what can I do here?" with a
+short menu and an example prompt per area, `get_authoring_guide` serves the
+full authoring craft guides so remote clients that never see the skills still
+compose good lessons, cards and annotations, and `validate_lesson` and
+`resolve_audio` check a draft before you save it.
+
+Every tool carries MCP annotations saying whether it only reads
+(`readOnlyHint`), replaces or deletes (`destructiveHint`), or can publish
+beyond your account (`openWorldHint`), so clients that ask before a write
+(ChatGPT, Codex, Claude's permission settings) ask only where it matters.
 
 | Tool | Scope | What it does |
 |---|---|---|
@@ -34,17 +44,23 @@ compose good lessons, cards and annotations.
 | `get_vocabulary` | `vocab:read` | Your vocabulary, aggregated per word with FSRS maturity (known/learning/new/due). Filterable; incremental sync via `since` + `cursor` (additive-only, so full-resync periodically). |
 | `lookup_word` | `vocab:read` | One word: your own context plus a shared-lexicon gender/CEFR fallback. Grounds an LLM's guesses. |
 | `list_library` | `content:read` | Your ready-to-study episodes (own + followed collections), cursor-paginated. |
-| `get_transcript` | `content:read` | A submission's timestamped sentences + translations, sliceable by sentence or time range. |
+| `get_transcript` | `content:read` | A submission's timestamped sentences + translations, sliceable by sentence or time range. Answers in pages that fit one tool result (`next_from_sentence` says where the next starts); `detail='full'` adds the ids the annotation tools anchor to. |
 | `get_audio_url` | `content:read` | A short-lived presigned URL to the full native audio (Range-capable). |
 | `search_examples` | `content:read` | Example sentences across your library, by word (`lemma`) or text (`q`). A capped sample, not exhaustive. |
-| `get_audio_clip` | `content:read` | Cuts a short native-audio snippet, **saves it to a local file**, and returns `{path, media_type, size_bytes}` for embedding in lessons. |
+| `get_audio_clip` | `content:read` | Cuts a short native-audio snippet, **saves it to a local file**, and returns `{path, media_type, size_bytes}` for embedding in lessons. Local server only. |
+| `get_study_stats` | `stats:read` | Your study record: today against your daily goal, the streak, lifetime totals, a day-by-day window and your study settings. |
+| `upload_episode` | `submissions:write` | Uploads an audio or video file **from your computer** for processing (optionally into a collection you own). Retrying the same file is safe: it returns the first upload, never a second charge. Local server only. |
+| `get_submission_status` | `submissions:write` | An upload's processing status (step, progress, errors, detected languages): poll it until `ready`. |
+| `list_collections` | `submissions:write` | The collections you can publish an upload to. |
 | `get_authoring_guide` | none | Returns the full craft guide for `topic` (`overview`, `lesson`, `course`, `cards`, `annotations`, `add-language`, `discuss`, `guided`, `skill-author`) - the same content as the bundled skills, embedded in the package so remote clients get it too. Call it before composing. |
 | `list_decks` | `cards:write` or `decks:export` | Your study decks with card counts, for picking a `deck_id` to add to or export. |
-| `add_card` | `cards:write` | Adds a card to your review queue (FSRS, starts new). Preferred: the `card.v1` kinds (`word`, `phrase`, `collocation`, `idiom`, `chunk`, `grammar`, `cloze`, `contrast`, `qa`, `production`) anchored to a verbatim transcript sentence - the server derives the highlight/blur painting and native-audio clip, so the card matches the app's own. Legacy: `kind=vocab` from your vocabulary, or `kind=custom` front/back. Omit `deck_id` to use the deck for the card's own submission. |
+| `add_card` | `cards:write` | Adds a card to your review queue (FSRS, starts new). Preferred: the `card.v1` kinds (`word`, `phrase`, `collocation`, `idiom`, `chunk`, `grammar`, `cloze`, `contrast`, `qa`, `production`) anchored to a verbatim transcript sentence - the server derives the highlight/blur painting and native-audio clip, so the card matches the app's own. Legacy: `kind=vocab` from your vocabulary, or `kind=custom` front/back. Omit `deck_id` to use the deck for the card's own submission. Changing a card that exists is deliberate: pass `expected_versions` (the ids and versions from the earlier answer); it keeps its review history. |
 | `export_anki_deck` | `decks:export` | Exports a deck to Anki `.apkg` (no LLM), polling internally; returns a download URL when ready. A deck with no linked episode can't be exported. |
 | `validate_lesson` | `lessons:write` | Dry-run validates a `lesson.v1` document WITHOUT saving it, reporting EVERY problem at once (schema faults with a `loc`, reference faults with the same codes `save_lesson` raises) so you fix a document in one pass. Stores nothing; spends no lesson-cap budget. Call it before `save_lesson`. |
+| `resolve_audio` | `lessons:write` | Turns quotes copied from a transcript into word-precise, padded audio windows for lesson blocks. Stores nothing. |
 | `save_lesson` | `lessons:write` | Saves a lesson to your private library (100 max). Preferred: a structured `lesson.v1` document the app renders natively (Lessons tab on the episode, real audio, live word state, Ask AI); returns metadata + an `app_url`. Legacy: a self-contained HTML file (10 MB cap) opened via a short-lived view URL. Optional `course_id` (+ `sequence`) files it under a course. Creators: `visibility:'public'` publishes the lesson to everyone who can view the source episode (documents only, own episodes only). |
 | `list_lessons` | `lessons:write` | Your saved lessons, newest first (id, title, language, format, source episode, and `course_id`/`sequence`/`course_title` when filed under a course), cursor-paginated - for finding ids and seeing what already exists. |
+| `get_lesson_view_url` | `lessons:write` | A short-lived link that opens one of your HTML lessons (documents open in the app via their `app_url`). |
 | `get_lesson` | `lessons:write` | Reads back a saved `lesson.v1` document by id, plus its `version` token. Opens the revision loop: `get_lesson` -> edit -> `update_lesson` revises in place. |
 | `update_lesson` | `lessons:write` | Revises a saved `lesson.v1` document IN PLACE (same id, same `app_url`, same visibility/course): surgical block `ops` keyed to the app's 1-based § handles, or a full replacement `document`. `base_version` guards against overwriting a concurrent edit (409 `stale_document`). |
 | `delete_lesson` | `lessons:write` | Permanently deletes one saved lesson by id (destructive; owner-scoped server-side). For lessons the user is done with - revision is `update_lesson`, not delete + re-save. |
@@ -58,7 +74,7 @@ compose good lessons, cards and annotations.
 | `commit_language` | `translations:write` | Validates a complete draft and applies it, minting the sibling deck; polls the job and returns the new submission id when ready. A cold fill applies in place instead - no sibling, no language slot - and un-bares the episode. |
 | `discard_language_draft` | `translations:write` | Deletes the in-progress draft rows for a language (destructive; never a committed sibling). |
 | `get_lesson_translation_source` | `translations:write` | Everything needed to translate ONE lesson into one language: its meta-language strings as path-addressed units (each `render` or `adapt`), the sibling/edition state, and the `version` token to echo back. Target-language text passes through unchanged. |
-| `put_lesson_translation` | `translations:write` | Saves your translated units as a language EDITION of the lesson on the sibling submission - target text, structure and answers stay byte-identical by construction. A 400 lists every problem at once; `base_version` guards a concurrent edit. |
+| `put_lesson_translation` | `translations:write` | Saves your translated units as a language EDITION of the lesson on the sibling submission - target text, structure and answers stay byte-identical by construction. A 400 lists every problem at once; `base_version` and `source_fingerprint` guard a concurrent edit (a course lesson needs the fingerprint); `replace_edited` replaces an edition someone edited by hand. |
 | `get_lesson_path_translation_source` | `translations:write` | The same for a whole lesson path: the plan's units plus per-section state (`master_lesson_id`, `unit_path_prefix`) and the `plan_version` token. |
 | `put_lesson_path_translation` | `translations:write` | Mints the sibling's lesson-path plan from the master's translated plan units - once, before any section. Structure (positions, order, focus, minutes) is copied server-side. |
 | `put_lesson_section_translation` | `translations:write` | Attaches ONE translated lesson-path part to the sibling's plan, keyed by the section's `index` field and that lesson's own `base_version`. Sections go in any order. |
@@ -82,21 +98,29 @@ the line's moment (a transcript sentence's `source_url`, a search hit's
 YouTube episode has no audio here (`get_audio_url` is refused): it plays only
 in YouTube's own player.
 
-**Renamed in 0.14.0.** The guided page is retired and the Lessons tab is the
-one learner path, so the path tools carry lesson-path names. The old names are
-still registered as deprecated aliases of the same endpoints and will be
-removed in a future release; the `guided:read` / `guided:write` scopes are
-unchanged, so existing tokens keep working.
+**Renamed in 0.14.0, removed in 0.15.0.** The `guided_*` tool names
+(`plan_guided_path`, `get_guided_path`, `get_guided_writer_brief`,
+`submit_guided_lesson`, `get_guided_translation_source`,
+`put_guided_plan_translation`, `put_guided_section_translation`) were
+deprecated aliases of the lesson-path tools and are gone; use the names in the
+table above. The `guided:read` / `guided:write` scopes are unchanged, so
+existing tokens keep working.
 
-| Deprecated alias | Use instead |
-|---|---|
-| `plan_guided_path` | `plan_lesson_path` |
-| `get_guided_path` | `get_lesson_path` |
-| `get_guided_writer_brief` | `get_lesson_writer_brief` |
-| `submit_guided_lesson` | `submit_lesson_section` |
-| `get_guided_translation_source` | `get_lesson_path_translation_source` |
-| `put_guided_plan_translation` | `put_lesson_path_translation` |
-| `put_guided_section_translation` | `put_lesson_section_translation` |
+**Plans.** Some tools need a plan feature as well as a scope (writing lessons,
+changing a card, finishing an episode with your own AI). Without it the tool
+answers 403 `not_in_plan` and names the feature; a new token will not help.
+
+### Big episodes and long jobs
+
+- **Transcripts come in pages.** A whole episode as one tool result is more
+  than chat clients accept (an hour can be 100k+ tokens). `get_transcript`
+  returns a page of at most about 10k tokens and 30,000 characters (a few
+  minutes of dense speech, more for slower speech) with `next_from_sentence`;
+  the assistant reads only as many pages as the task needs.
+- **Jobs that take a while** (deck export, adding a language, planning a
+  lesson path) are polled inside the call for at most 40 s, under the 60 s
+  that ChatGPT and Codex allow one tool call. A job still running is reported
+  with how to check on it later.
 
 Plus nine skills:
 
@@ -148,12 +172,18 @@ call itself before composing.
 ## Prerequisites
 
 - Node.js >= 18.
-- A LingoChunk **personal access token**: in LingoChunk, open Settings -> API
-  access, create a token, and grant the scopes you need (`vocab:read` +
-  `content:read` cover the read tools; add `cards:write`, `decks:export`,
-  `lessons:write`, `translations:write` and `annotations:write` for the write
-  tools). The token is shown once and starts with `lcp_`. The 403 errors from
-  the tools name the exact scope you are missing.
+- For the hosted server (Option C): nothing. You sign in with your
+  LingoChunk account when the client asks.
+- For a local server (Options A and B): Node.js >= 18 and a LingoChunk
+  **personal access token**. In LingoChunk, open Settings -> Connected apps,
+  create a token, and grant the scopes you need (`vocab:read` +
+  `content:read` cover the read tools; add `stats:read`, `cards:write`,
+  `decks:export`, `lessons:write`, `translations:write`, `annotations:write`
+  and `submissions:write` for the rest). The token is shown once and starts
+  with `lcp_`. Connected apps appears in Settings once your account has a
+  connection: if you do not see it, connect any assistant to the hosted
+  server first (Option C). The 403 errors from the tools name the exact scope
+  you are missing.
 
 ## Use it
 
@@ -162,7 +192,7 @@ call itself before composing.
 This repo is its own plugin marketplace. In Claude Code:
 
 ```
-/plugin marketplace add lingochunk/lingochunk-mcp
+/plugin marketplace add lingochunk/mcp
 /plugin install lingochunk@lingochunk-mcp
 ```
 
@@ -197,7 +227,7 @@ The same server also runs hosted at `https://lingochunk.com/mcp` as a
 standard **remote MCP server** (Streamable HTTP). Nothing to install - paste
 the URL into any client that supports custom remote MCP servers and **sign in
 with your LingoChunk account when the client prompts you** (OAuth 2.1 with a
-consent screen; the grant appears in Settings -> API tokens, revocable like
+consent screen; the grant appears in Settings -> Connected apps, revocable like
 any token). Clients with a token field can instead send a personal access
 token as a Bearer credential:
 
@@ -205,12 +235,15 @@ token as a Bearer credential:
 |---|---|
 | claude.ai (web/desktop/mobile, incl. Free) | Settings -> Connectors -> *Add custom connector* -> URL `https://lingochunk.com/mcp` -> a LingoChunk sign-in/consent screen opens; approve and you are connected |
 | Claude Code | `claude mcp add --transport http lingochunk https://lingochunk.com/mcp` (OAuth on first use), or pass `--header "Authorization: Bearer lcp_..."` to use a token instead |
-| ChatGPT (paid plans) | Settings -> enable *Developer mode* -> Apps -> "+" -> URL (OAuth), or URL + your token |
+| ChatGPT (web) | *Plugins* -> *Add custom MCP server* -> URL `https://lingochunk.com/mcp` -> sign in. OpenAI documents custom MCP servers for **Business and Enterprise/Edu** workspaces, where an admin adds the plugin; availability on personal plans varies. Read-only tools run without asking; ChatGPT confirms each write. |
+| Codex (CLI, IDE, desktop) | `codex mcp add lingochunk --url https://lingochunk.com/mcp`, then `codex mcp login lingochunk` (OAuth in the browser). Optional in `~/.codex/config.toml` under `[mcp_servers.lingochunk]`: `default_tools_approval_mode = "writes"` (ask only before writes) |
+| OpenAI API (Responses API, Agents SDK) | A remote `mcp` tool: `{"type": "mcp", "server_label": "lingochunk", "server_url": "https://lingochunk.com/mcp", "authorization": "lcp_...", "require_approval": {"never": {"read_only": true}}}` with a personal access token. In the Agents SDK raise `client_session_timeout_seconds` (default 5 s) to 60 |
 | Mistral Le Chat | *+ Add Connector* -> Custom MCP Connector -> URL (auth auto-detected) |
 | Perplexity (Pro/Max), Grok, Manus | add a custom connector/MCP server by URL, sign in or paste an API key |
 
-Differences from the local server: `get_audio_clip` is unavailable (it writes
-files, which only makes sense on your own machine - use `get_audio_url`), and
+Differences from the local server: `get_audio_clip` and `upload_episode` are
+unavailable (they write or read files, which only makes sense on your own
+machine - use `get_audio_url`, and upload in the app), and
 skills don't auto-load (the server exposes each skill as an MCP **prompt**,
 and agents can pull the same guidance through the `get_authoring_guide` tool).
 
@@ -249,7 +282,7 @@ Where that config lives per client (differences noted):
 | Windsurf | `~/.codeium/windsurf/mcp_config.json` |
 | VS Code (Copilot agent mode) | `.vscode/mcp.json`, with top-level key `servers` instead of `mcpServers` |
 | Gemini CLI | `~/.gemini/settings.json` |
-| Codex CLI | `~/.codex/config.toml`, as `[mcp_servers.lingochunk]` with the same command/args/env in TOML |
+| Codex CLI | `codex mcp add lingochunk --env LINGOCHUNK_TOKEN=lcp_... -- npx -y @lingochunk/mcp`, or `~/.codex/config.toml` as `[mcp_servers.lingochunk]` with the same command/args/env in TOML (the hosted server in Option C needs no token) |
 
 Where your client supports it, prefer referencing an environment variable
 over pasting the token into the config file (VS Code can prompt for it via
@@ -337,7 +370,7 @@ configured origin; it is never written to disk or logged.
   from `guided_lessons_enabled` when the guided page was retired, so a
   previously working account can start 404ing without the token changing.
 - **A tool 403s naming a scope.** Mint a token that includes it (LingoChunk ->
-  Settings -> API tokens). The one exception is `pack_admin_only`, which is a
+  Settings -> Connected apps). The one exception is `pack_admin_only`, which is a
   reserved teaching pack rather than a missing scope - drop the `pack`
   argument instead.
 
