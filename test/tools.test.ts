@@ -92,6 +92,22 @@ function jsonResponse(body: unknown, status = 200, headers: HeadersInit = {}): R
   });
 }
 
+/** Install a fetch mock that answers every request with a fresh response
+ *  from `make`, recording every URL in `allUrls`. */
+let allUrls: string[] = [];
+function mockFetchEach(make: (url: string) => Response): void {
+  allUrls = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: string | URL, init?: RequestInit) => {
+      lastUrl = String(input);
+      lastInit = init ?? {};
+      allUrls.push(lastUrl);
+      return make(lastUrl);
+    }),
+  );
+}
+
 /** Install a fetch mock that rejects, to exercise timeout/network handling. */
 function mockFetchReject(err: unknown): void {
   vi.stubGlobal(
@@ -2375,11 +2391,12 @@ describe("the creator credit", () => {
       ],
       credit,
     };
-    mockFetch(jsonResponse(body));
+    mockFetchEach((url) =>
+      jsonResponse(url.includes("from_sentence=601") ? { ...body, sentences: [] } : body),
+    );
     const compact = JSON.parse(textOf(await call("get_transcript", { submission_id: "s1" })));
     expect(compact.credit).toEqual(credit);
     expect(compact.sentences[0].source_url).toBe(body.sentences[0]!.source_url);
-    mockFetch(jsonResponse(body));
     const full = JSON.parse(
       textOf(await call("get_transcript", { submission_id: "s1", detail: "full" })),
     );
@@ -2590,15 +2607,21 @@ describe("keeping up with the API's refusals and new fields", () => {
 });
 
 describe("get_transcript pages", () => {
-  it("caps an open request and passes the time window through untouched", async () => {
-    mockFetch(jsonResponse({ transcript_state: "ready", total_sentences: 0, sentences: [] }));
+  it("caps the first fetch, then asks for the rest of a time window with the window kept", async () => {
+    mockFetchEach(() => jsonResponse({ transcript_state: "ready", total_sentences: 0, sentences: [] }));
     await call("get_transcript", { submission_id: "s1" });
-    expect(lastUrl).toContain("to_sentence=600");
-    mockFetch(jsonResponse({ transcript_state: "ready", total_sentences: 0, sentences: [] }));
+    expect(allUrls.length).toBe(1);
+    expect(allUrls[0]).toContain("to_sentence=600");
+    mockFetchEach(() => jsonResponse({ transcript_state: "ready", total_sentences: 0, sentences: [] }));
     await call("get_transcript", { submission_id: "s1", from_time: 60, to_time: 120 });
-    expect(lastUrl).toContain("from_time=60");
-    expect(lastUrl).toContain("to_time=120");
-    expect(lastUrl).not.toContain("to_sentence");
+    expect(allUrls.length).toBe(2);
+    expect(allUrls[0]).toContain("to_sentence=600");
+    expect(allUrls[1]).toContain("from_sentence=601");
+    expect(allUrls[1]).not.toContain("to_sentence");
+    for (const url of allUrls) {
+      expect(url).toContain("from_time=60");
+      expect(url).toContain("to_time=120");
+    }
   });
 
   it("answers in compact JSON with the paging fields", async () => {

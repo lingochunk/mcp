@@ -11,8 +11,7 @@ import { ApiError, type LingoChunkClient, type QueryValue } from "./client.js";
 import type { Config } from "./config.js";
 import { GUIDES, GUIDE_TOPICS, type GuideTopic } from "./generated/guides.js";
 import {
-  pageTranscript,
-  transcriptQuery,
+  readTranscriptPage,
   type ApiTranscriptSlice,
 } from "./transcript.js";
 
@@ -813,12 +812,13 @@ export function registerTools(
         "translations. Sliceable by sentence-position range (from_sentence/" +
         "to_sentence) or time range in seconds (from_time/to_time) so you can " +
         "pull an excerpt instead of a whole episode. The answer comes in " +
-        "PAGES that fit one tool result (roughly ten minutes of speech; " +
-        "less in scripts like Chinese): 'returned' says which positions this page " +
+        "PAGES that fit one tool result (up to about 10k tokens: some " +
+        "minutes of speech): 'returned' says which positions this page " +
         "holds and 'next_from_sentence' where the next page starts (null " +
         "when the range is done) - call again with from_sentence set to it " +
-        "and the same to_sentence/to_time. Read only as many pages as the " +
-        "task needs. By default each sentence carries position, start/end " +
+        "and every other argument as before (to_sentence, from_time, " +
+        "to_time, detail). Positions can skip numbers. Read only as many " +
+        "pages as the task needs. By default each sentence carries position, start/end " +
         "(s), speaker, text, translation and, where set, its own lang and " +
         "source_url; detail='full' adds the stable 'sentence_id' and the " +
         "'display' string the annotation tools anchor to (offsets are " +
@@ -853,12 +853,13 @@ export function registerTools(
     },
     async ({ submission_id, detail, ...range }) =>
       runResult(async () => {
-        const { query, cappedTo } = transcriptQuery(range);
-        const slice = (await client.getTranscript(
-          submission_id,
-          params(query),
-        )) as ApiTranscriptSlice;
-        return jsonResult(pageTranscript(slice, detail ?? "compact", cappedTo));
+        const page = await readTranscriptPage(
+          async (query) =>
+            (await client.getTranscript(submission_id, params(query))) as ApiTranscriptSlice,
+          range,
+          detail ?? "compact",
+        );
+        return jsonResult(page);
       }),
   );
 

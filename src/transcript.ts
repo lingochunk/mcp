@@ -8,17 +8,19 @@
  *  answers in pages under a token budget, with `next_from_sentence` to carry
  *  on, and by default leaves out the fields only annotation work needs. */
 
-/** What one page of sentences may take, in estimated tokens and in
- *  characters. Clients cap a tool result differently: Claude Code warns at
- *  10k tokens, stops at 25k and moves text over 50,000 characters into a
+/** What one page may take, in estimated tokens and in characters, its own
+ *  fields included. Clients cap a tool result differently: Claude Code warns
+ *  at 10k tokens, stops at 25k and moves text over 50,000 characters into a
  *  file; claude.ai takes about 150,000 characters; Codex budgets 10k tokens
- *  by default. A page stays under both numbers here. */
+ *  by default. A page stays under both numbers here (the one exception: a
+ *  single sentence longer than a page comes alone on its page). */
 export const TRANSCRIPT_PAGE_TOKENS = 10_000;
 export const TRANSCRIPT_PAGE_CHARS = 30_000;
 
-/** Sentences fetched from the API per call when the caller gave no time
- *  window: more than any page holds, so a page is never short for lack of
- *  fetched rows, while a long episode is not sent whole on every page. */
+/** Positions fetched first for a page: more than any page holds (a page
+ *  holds at most a few hundred sentences), so a page is rarely short for
+ *  lack of fetched rows, while a long episode is not sent whole on every
+ *  page. */
 export const TRANSCRIPT_FETCH_SENTENCES = 600;
 
 /** A rough token count that errs high for non-Latin scripts: about four ASCII
@@ -61,7 +63,7 @@ export interface ApiTranscriptSlice {
   [key: string]: unknown;
 }
 
-/** The query the tool sends, and whether it capped the caller's range. */
+/** The slice arguments the tool takes and passes on to the API. */
 export interface TranscriptQuery {
   from_sentence?: number;
   to_sentence?: number;
@@ -69,22 +71,8 @@ export interface TranscriptQuery {
   to_time?: number;
 }
 
-export function transcriptQuery(range: TranscriptQuery): {
-  query: TranscriptQuery;
-  cappedTo: number | undefined;
-} {
-  const query = { ...range };
-  // With a start time the first position is unknown, so a positional cap
-  // could stop short of the window: fetch the window as asked.
-  if (range.from_time !== undefined) return { query, cappedTo: undefined };
-  const first = range.from_sentence ?? 1;
-  const cap = first + TRANSCRIPT_FETCH_SENTENCES - 1;
-  if (range.to_sentence !== undefined && range.to_sentence <= cap) {
-    return { query, cappedTo: undefined };
-  }
-  query.to_sentence = cap;
-  return { query, cappedTo: cap };
-}
+/** One GET of the API's transcript slice. */
+export type FetchSlice = (query: TranscriptQuery) => Promise<ApiTranscriptSlice>;
 
 function round2(value: number | undefined): number | undefined {
   return typeof value === "number" ? Math.round(value * 100) / 100 : value;
@@ -131,30 +119,23 @@ function compactSentence(
   return out;
 }
 
-/** One page of a transcript slice: the sentences that fit the budget, and
- *  where to carry on. Anything that is not a ready slice passes through. */
-export function pageTranscript(
-  slice: ApiTranscriptSlice,
+/** The sentences that fit one page, from the start of `rows`. */
+function fitPage(
+  rows: ApiSentence[],
   detail: TranscriptDetail,
-  cappedTo: number | undefined,
-  budget = TRANSCRIPT_PAGE_TOKENS,
-  charBudget = TRANSCRIPT_PAGE_CHARS,
-): Record<string, unknown> {
-  const fetched = Array.isArray(slice.sentences) ? slice.sentences : undefined;
-  if (!fetched || fetched.length === 0) {
-    return { ...slice, next_from_sentence: null };
-  }
-  const language = mainLanguage(fetched);
-  const shaped = fetched.map((s) =>
-    detail === "full" ? s : compactSentence(s, language),
-  );
+  budget: number,
+  charBudget: number,
+): { page: Record<string, unknown>[]; language: string | undefined } {
+  const language = mainLanguage(rows);
   const page: Record<string, unknown>[] = [];
   let used = 0;
   let usedChars = 0;
-  for (const sentence of shaped) {
+  for (const row of rows) {
+    const sentence = detail === "full" ? row : compactSentence(row, language);
     const json = JSON.stringify(sentence);
     const cost = estimateTokens(json) + 1;
-    // Always at least one sentence, so a page can never be empty.
+    // Always at least one sentence, so a page is never empty: a sentence
+    // longer than a whole page comes alone on its page.
     if (
       page.length > 0 &&
       (used + cost > budget || usedChars + json.length + 1 > charBudget)
@@ -165,32 +146,78 @@ export function pageTranscript(
     used += cost;
     usedChars += json.length + 1;
   }
-  const last = fetched[page.length - 1]!;
-  const total =
-    typeof slice.total_sentences === "number" ? slice.total_sentences : undefined;
-  let next: number | null = null;
-  if (page.length < fetched.length) {
-    next = fetched[page.length]!.position;
-  } else if (
-    cappedTo !== undefined &&
-    last.position >= cappedTo &&
-    (total === undefined || cappedTo < total)
-  ) {
-    next = cappedTo + 1;
+  return { page, language };
+}
+
+/** The room the page's own fields take beside the sentences (the credit can
+ *  be a few hundred characters), with some to spare for returned and
+ *  next_from_sentence. */
+function envelopeRoom(envelope: ApiTranscriptSlice): { tokens: number; chars: number } {
+  const json = JSON.stringify(envelope);
+  return { tokens: estimateTokens(json) + 60, chars: json.length + 200 };
+}
+
+/** One page of a transcript range: the sentences that fit, and where the next
+ *  page starts.
+ *
+ *  It fetches the first TRANSCRIPT_FETCH_SENTENCES positions of the range.
+ *  When those fill a page, the next page starts at the first sentence left
+ *  out. When they do not (the end of the episode, or a time window with few
+ *  sentences in them), it fetches the rest of the range as well, so the
+ *  answer never stops early: positions can have gaps (a position can be
+ *  higher than total_sentences) and speech can overlap in time, so neither
+ *  the count nor the timestamps say where a range ends. The API filters by
+ *  time before answering, so the second fetch of a time window is small.
+ *  Anything that is not a ready transcript passes through. */
+export async function readTranscriptPage(
+  fetchSlice: FetchSlice,
+  range: TranscriptQuery,
+  detail: TranscriptDetail,
+  budget = TRANSCRIPT_PAGE_TOKENS,
+  charBudget = TRANSCRIPT_PAGE_CHARS,
+): Promise<Record<string, unknown>> {
+  const first = range.from_sentence ?? 1;
+  const headEnd = first + TRANSCRIPT_FETCH_SENTENCES - 1;
+  const wholeRange = range.to_sentence !== undefined && range.to_sentence <= headEnd;
+  const head = await fetchSlice(wholeRange ? range : { ...range, to_sentence: headEnd });
+  let rows = Array.isArray(head.sentences) ? head.sentences : undefined;
+  if (!rows || (head.transcript_state !== undefined && head.transcript_state !== "ready")) {
+    return { ...head, next_from_sentence: null };
   }
-  const rest: ApiTranscriptSlice = { ...slice };
-  delete rest.sentences;
-  delete rest.credit;
+  const total = typeof head.total_sentences === "number" ? head.total_sentences : undefined;
+  const timed = range.from_time !== undefined || range.to_time !== undefined;
+  // From position 1 with no time window, a head holding every sentence of
+  // the transcript proves there is nothing after it.
+  const sawAll = !timed && first === 1 && total !== undefined && rows.length >= total;
+  const envelope: ApiTranscriptSlice = { ...head };
+  delete envelope.sentences;
+  const room = envelopeRoom(envelope);
+  const pageBudget = Math.max(budget - room.tokens, 1);
+  const pageChars = Math.max(charBudget - room.chars, 1);
+  let fitted = fitPage(rows, detail, pageBudget, pageChars);
+  if (!wholeRange && !sawAll && fitted.page.length === rows.length) {
+    const tail = await fetchSlice({ ...range, from_sentence: headEnd + 1 });
+    if (Array.isArray(tail.sentences) && tail.sentences.length > 0) {
+      rows = rows.concat(tail.sentences);
+      fitted = fitPage(rows, detail, pageBudget, pageChars);
+    }
+  }
+  if (rows.length === 0) {
+    return { ...head, next_from_sentence: null };
+  }
+  const { page, language } = fitted;
+  const next = page.length < rows.length ? rows[page.length]!.position : null;
+  delete envelope.credit;
   return {
-    ...rest,
+    ...envelope,
     ...(detail === "compact" && language ? { language } : {}),
     returned: {
-      from_sentence: fetched[0]!.position,
-      to_sentence: last.position,
+      from_sentence: rows[0]!.position,
+      to_sentence: rows[page.length - 1]!.position,
       count: page.length,
     },
     next_from_sentence: next,
-    credit: slice.credit,
+    credit: head.credit,
     sentences: page,
   };
 }
