@@ -2487,3 +2487,116 @@ describe("the creator credit", () => {
     expect(body).toContain("`youtube_embed_only`");
   });
 });
+
+describe("keeping up with the API's refusals and new fields", () => {
+  const card = {
+    kind: "word",
+    submission_id: "s1",
+    headword: "die Landschaft",
+    translation: "the landscape",
+    sentence_position: 4,
+    focus_span: "Landschaft",
+  };
+
+  it("add_card sends expected_versions when changing a stored card", async () => {
+    mockFetch(jsonResponse({ created: false, card_ids: [12, 13], versions: [4, 2] }));
+    await call("add_card", { ...card, expected_versions: { "12": 3, "13": 1 } });
+    const body = JSON.parse(String(lastInit.body));
+    expect(body.format).toBe("card.v1");
+    expect(body.expected_versions).toEqual({ "12": 3, "13": 1 });
+  });
+
+  it("add_card leaves expected_versions out of a new card's body", async () => {
+    mockFetch(jsonResponse({ created: true, card_ids: [20, 21], versions: [0, 0] }));
+    await call("add_card", card);
+    expect(JSON.parse(String(lastInit.body))).not.toHaveProperty("expected_versions");
+  });
+
+  it("add_card refuses a malformed expected_versions before any request", () => {
+    expect(() => z.object(tools.get("add_card")!.schema).parse({
+      ...card,
+      expected_versions: { abc: 1 },
+    })).toThrow();
+  });
+
+  it("add_card no longer promises that a resend updates the card", () => {
+    const d = tools.get("add_card")!.description;
+    expect(d).not.toContain("updates the card in place");
+    expect(d).toContain("expected_versions");
+    expect(d).toContain("409 stale_card");
+  });
+
+  it("explains a 409 stale_card with the stored versions from X-Card-Versions", async () => {
+    mockFetch(
+      jsonResponse({ detail: "The card changed.", code: "stale_card" }, 409, {
+        "x-card-versions": "12=3,13=1",
+      }),
+    );
+    const text = textOf(await call("add_card", card));
+    expect(text).toContain("expected_versions");
+    expect(text).toContain("stored now: 12=3,13=1");
+  });
+
+  it("explains a 403 not_in_plan as the plan, never as a missing scope", async () => {
+    mockFetch(
+      jsonResponse({ detail: "This is not part of your plan.", code: "not_in_plan" }, 403, {
+        "x-plan-feature": "auto_lessons",
+      }),
+    );
+    const result = await call("save_lesson", {
+      title: "T",
+      document: { format: "lesson.v1" },
+    });
+    expect(result.isError).toBe(true);
+    const text = textOf(result);
+    expect(text).toContain("plan feature 'auto_lessons'");
+    expect(text).toContain("a new token will not help");
+    expect(text).not.toContain("Mint a new token");
+  });
+
+  it("put_lesson_translation sends source_fingerprint and replace_edited", async () => {
+    mockFetch(jsonResponse({ lesson_id: "ed-1", replaced: true, unknown_lemmas: [] }));
+    const fp = "a".repeat(64);
+    await call("put_lesson_translation", {
+      lesson_id: "l1",
+      language: "fr",
+      base_version: "v1",
+      source_fingerprint: fp,
+      replace_edited: true,
+      units: [{ path: "title", text: "Titre" }],
+    });
+    expect(JSON.parse(String(lastInit.body))).toEqual({
+      base_version: "v1",
+      source_fingerprint: fp,
+      replace_edited: true,
+      units: [{ path: "title", text: "Titre" }],
+    });
+  });
+
+  it("put_lesson_translation refuses a fingerprint that is not 64 hex characters", () => {
+    expect(() => z.object(tools.get("put_lesson_translation")!.schema).parse({
+      lesson_id: "l1",
+      language: "fr",
+      base_version: "v1",
+      source_fingerprint: "abc",
+      units: [{ path: "title", text: "Titre" }],
+    })).toThrow();
+  });
+
+  it.each([
+    ["source_fingerprint_required", 400, "pass its source_fingerprint"],
+    ["stale_source", 409, "re-translate the units"],
+    ["translated_copy_edited", 409, "Ask the user before replacing"],
+  ])("explains %s", async (code, status, hint) => {
+    mockFetch(jsonResponse({ detail: "Refused.", code }, status));
+    const text = textOf(
+      await call("put_lesson_translation", {
+        lesson_id: "l1",
+        language: "fr",
+        base_version: "v1",
+        units: [{ path: "title", text: "Titre" }],
+      }),
+    );
+    expect(text).toContain(hint);
+  });
+});

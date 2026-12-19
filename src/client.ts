@@ -9,10 +9,26 @@ export class ApiError extends Error {
     readonly detail: string,
     readonly retryAfter?: number,
     readonly code?: string,
+    /** The plan key a 403 ``not_in_plan`` would need (X-Plan-Feature). */
+    readonly planFeature?: string,
+    /** A 409 ``stale_card``'s stored cards as ``id=version`` pairs
+     *  (X-Card-Versions), to resend as add_card's expected_versions. */
+    readonly cardVersions?: string,
   ) {
     super(`LingoChunk API ${status}: ${detail}`);
     this.name = "ApiError";
   }
+}
+
+/** Response headers a refusal names its remedy in. Only short header values
+ *  are kept: they are echoed into the tool message. */
+const PLAN_FEATURE_HEADER = "x-plan-feature";
+const CARD_VERSIONS_HEADER = "x-card-versions";
+const MAX_REMEDY_HEADER = 500;
+
+function remedyHeader(res: Response, name: string): string | undefined {
+  const value = res.headers.get(name)?.trim();
+  return value && value.length <= MAX_REMEDY_HEADER ? value : undefined;
 }
 
 /** A binary audio clip plus the media type the server reported. */
@@ -171,6 +187,8 @@ export interface LessonTranslationSource {
   level: string | null;
   /** Echo verbatim as the PUT's base_version. */
   version: string;
+  /** Echo verbatim as the PUT's source_fingerprint (64 hex characters). */
+  source_fingerprint: string;
   sibling_exists: boolean;
   sibling_submission_id: string | null;
   sibling_status: string | null;
@@ -523,6 +541,8 @@ export class LingoChunkClient {
       detail,
       Number.isFinite(retryAfter) ? retryAfter : undefined,
       code,
+      remedyHeader(res, PLAN_FEATURE_HEADER),
+      remedyHeader(res, CARD_VERSIONS_HEADER),
     );
   }
 
@@ -893,6 +913,8 @@ export class LingoChunkClient {
     language: string,
     body: {
       base_version: string;
+      source_fingerprint?: string;
+      replace_edited?: boolean;
       generator?: TranslatorGenerator;
       units: TranslationUnitPut[];
     },

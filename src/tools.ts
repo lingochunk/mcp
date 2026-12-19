@@ -150,6 +150,37 @@ function errorResult(err: unknown): CallToolResult {
         "\nThat teaching pack is reserved for admin accounts - this is not a " +
         "missing scope, so a new token will not help. Drop the 'pack' " +
         "argument to use the default pack instead.";
+    } else if (err.code === "not_in_plan") {
+      // Checked before the generic 403 below: the token is fine, the plan is
+      // not, so a new token would not help.
+      text +=
+        "\nThe user's LingoChunk plan does not include this" +
+        (err.planFeature ? ` (plan feature '${err.planFeature}')` : "") +
+        ". This is not a token or scope problem: a new token will not help. " +
+        "Tell the user which plan feature it needs; do not retry.";
+    } else if (err.code === "stale_card") {
+      text +=
+        "\nA card on this headword already exists with different content. " +
+        "Changing a stored card must be deliberate: if you mean to replace " +
+        "it, resend the same call with expected_versions naming each card " +
+        "id at its current version" +
+        (err.cardVersions ? ` (stored now: ${err.cardVersions})` : "") +
+        "; if you did not mean to change it, leave it as it is.";
+    } else if (err.code === "source_fingerprint_required") {
+      text +=
+        "\nThis lesson belongs to a course. Call " +
+        "get_lesson_translation_source again and pass its source_fingerprint " +
+        "verbatim with the units.";
+    } else if (err.code === "stale_source") {
+      text +=
+        "\nThe master lesson changed after you read its translation source. " +
+        "Call get_lesson_translation_source again, re-translate the units " +
+        "that changed, and resend with the new version and source_fingerprint.";
+    } else if (err.code === "translated_copy_edited") {
+      text +=
+        "\nSomeone edited this language's copy by hand. Ask the user before " +
+        "replacing it: replace_edited=true discards the hand edit. To keep " +
+        "it, change it with update_lesson instead.";
     } else if (err.status === 401) {
       text += "\nCheck LINGOCHUNK_TOKEN is a valid, un-revoked token (prefix lcp_).";
     } else if (err.status === 403) {
@@ -903,9 +934,15 @@ export function registerTools(
         "does not match. Lexical kinds create a forward+reverse pair " +
         "(direction=forward to skip the reverse); study kinds are forward-only. " +
         "Responses carry a problems[] list of degradations (e.g. " +
-        "focus_span_no_timings) - fix and resend to clear them; resending the " +
-        "same headword updates the card in place (created=false), preserving " +
-        "review history. Before composing cards, call get_authoring_guide with " +
+        "focus_span_no_timings) - fix and resend to clear them. Resending the " +
+        "same headword with the same content changes nothing (created=false). " +
+        "CHANGING a stored card is deliberate: pass expected_versions mapping " +
+        "each card id to its version (the earlier answer's card_ids and " +
+        "versions, or the pairs a 409 stale_card names); the card is " +
+        "rewritten in place and keeps its review history. Without them a " +
+        "change is refused with 409 stale_card, and changing a card needs a " +
+        "plan with card editing (403 not_in_plan). Before composing cards, " +
+        "call get_authoring_guide with " +
         "topic='cards' (once per conversation) for per-kind guidance and " +
         "quality rules. LEGACY kinds still " +
         "work: kind=vocab adds a word ALREADY in the user's vocabulary by " +
@@ -1022,6 +1059,19 @@ export function registerTools(
             "card.v1 lexical kinds: 'both' (default) or 'forward' to skip the " +
               "reverse twin. Study kinds are always forward-only.",
           ),
+        expected_versions: z
+          .record(
+            z.string().regex(/^[1-9][0-9]{0,15}$/, "a card id"),
+            z.number().int().min(0).max(2147483647),
+          )
+          .refine((v) => Object.keys(v).length <= 50, "at most 50 cards")
+          .optional()
+          .describe(
+            "card.v1, only to CHANGE cards that already exist: card id -> " +
+              "the version you read (from an earlier answer's card_ids + " +
+              "versions, or a 409 stale_card's stored pairs), e.g. " +
+              '{"12": 3, "13": 1}. Omit when adding a new card.',
+          ),
         // --- legacy fields ---
         lemma: z
           .string()
@@ -1126,6 +1176,7 @@ export function registerTools(
             correct: args.correct,
             question: args.question,
             direction: args.direction,
+            expected_versions: args.expected_versions,
           }),
         );
       }
@@ -2003,7 +2054,9 @@ export function registerTools(
         "**bold**/*italic* marks and never reorder or merge units. " +
         "'sibling_exists' false means add the language first (add_language " +
         "or the draft flow); echo 'version' verbatim as the PUT's " +
-        "base_version. Requires the translations:write scope.",
+        "base_version and 'source_fingerprint' verbatim as its " +
+        "source_fingerprint (a course lesson needs it). Requires the " +
+        "translations:write scope.",
       inputSchema: {
         lesson_id: z.string().min(1).describe("The master lesson id."),
         language: z
@@ -2031,12 +2084,15 @@ export function registerTools(
         "translation; keep them distinguishable). Target text and structure " +
         "are copied byte-identical server-side; 422 invalid_document means " +
         "the sibling's transcript disagrees (fix or re-mint the sibling). " +
-        "409s: stale_document (master changed - re-fetch the source), " +
-        "no_sibling_language, sibling_not_ready, sibling_transcript_drift, " +
-        "translated_copy_edited (a hand-edited edition is never overwritten " +
-        "- use update_lesson on it instead). A machine edition is replaced " +
-        "in place (same lesson id, learner progress survives). Requires the " +
-        "translations:write scope.",
+        "409s: stale_document or stale_source (the master changed - re-fetch " +
+        "the source), no_sibling_language, sibling_not_ready, " +
+        "sibling_transcript_drift, translated_copy_edited (someone edited " +
+        "this edition by hand: it is replaced only with replace_edited=true, " +
+        "which discards the hand edit, so ask the user first; or use " +
+        "update_lesson on it). A course lesson needs source_fingerprint (400 " +
+        "source_fingerprint_required). A machine edition is replaced in " +
+        "place (same lesson id, learner progress survives). Requires the " +
+        "translations:write scope and a plan that includes writing lessons.",
       inputSchema: {
         lesson_id: z.string().min(1).describe("The master lesson id."),
         language: z
@@ -2051,6 +2107,22 @@ export function registerTools(
             "The 'version' from get_lesson_translation_source, echoed " +
               "VERBATIM (never reformat it).",
           ),
+        source_fingerprint: z
+          .string()
+          .regex(/^[0-9a-f]{64}$/, "64 lowercase hex characters, as served")
+          .optional()
+          .describe(
+            "The 'source_fingerprint' from get_lesson_translation_source, " +
+              "echoed VERBATIM. Proves the units were cut from the master as " +
+              "it is now; required for a course lesson. Always send it.",
+          ),
+        replace_edited: z
+          .boolean()
+          .optional()
+          .describe(
+            "true replaces an edition someone edited by hand (the hand edit " +
+              "is lost). Only when the user has asked for that.",
+          ),
         generator: translatorGenerator,
         units: z
           .array(translationUnitPut)
@@ -2059,10 +2131,20 @@ export function registerTools(
           .describe("The translated units; exactly the source's paths."),
       },
     },
-    async ({ lesson_id, language, base_version, generator, units }) =>
+    async ({
+      lesson_id,
+      language,
+      base_version,
+      source_fingerprint,
+      replace_edited,
+      generator,
+      units,
+    }) =>
       runJson(() =>
         client.putLessonTranslation(lesson_id, language, {
           base_version,
+          source_fingerprint,
+          replace_edited,
           generator,
           units,
         }),
