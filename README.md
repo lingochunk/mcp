@@ -122,9 +122,10 @@ answers 403 `not_in_plan` and names the feature; a new token will not help.
   the assistant reads only as many pages as the task needs. A single sentence
   longer than a page comes alone on its page.
 - **Jobs that take a while** (deck export, adding a language, planning a
-  lesson path) are polled inside the call for at most 40 s, under the 60 s
-  that ChatGPT and Codex allow one tool call. A job still running is reported
-  with how to check on it later.
+  lesson path) are polled inside the call for at most 40 s (a language that
+  finishes in time takes up to 5 s more to name its new copy), under the
+  60 s that ChatGPT and Codex allow one tool call. A job still running is
+  reported with how to check on it later.
 
 Plus nine skills:
 
