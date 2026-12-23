@@ -18,10 +18,11 @@ const TOPICS: GuideTopic[] = [
   "discuss",
   "guided",
   "skill-author",
+  "upload",
 ];
 
 describe("embedded authoring guides", () => {
-  it("embeds all nine topics", () => {
+  it("embeds every topic", () => {
     expect([...GUIDE_TOPICS].sort()).toEqual([...TOPICS].sort());
     expect(GUIDE_SOURCES.map((s) => s.topic).sort()).toEqual(
       [...TOPICS].sort(),
@@ -55,6 +56,13 @@ describe("embedded authoring guides", () => {
     expect(body).toContain("Cold fill");
     expect(body).toContain("token_details");
     expect(body).toContain("enrichment_incomplete");
+  });
+
+  it("the upload guide puts the corrections before the meanings", () => {
+    const body = GUIDES.upload.body;
+    expect(body.indexOf("correct_transcript")).toBeGreaterThan(0);
+    expect(body.indexOf("correct_transcript")).toBeLessThan(body.indexOf("commit_language"));
+    expect(body).toContain("page_url");
   });
 
   it("the guided guide teaches the loop, not the pedagogy", () => {

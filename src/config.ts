@@ -1,5 +1,6 @@
 import os from "node:os";
 import path from "node:path";
+import { DEFAULT_FILE_HOSTS } from "./uploads.js";
 
 /** Runtime configuration, read once from the environment at startup. */
 export interface Config {
@@ -26,6 +27,9 @@ export interface HttpConfig {
   /** Where the API's short-lived video addresses point; null shows no video.
    *  The phrase card's policy has to name it before a chat will load it. */
   mediaOrigin: string | null;
+  /** The hosts a chat's own files are fetched from (`*.host` covers those
+   *  under it). A tool call names the address, so nothing else is fetched. */
+  fileHosts: readonly string[];
 }
 
 const DEFAULT_HTTP_PORT = 8100;
@@ -42,6 +46,8 @@ const DEFAULT_HTTP_PORT = 8100;
  *   production site); used to build OAuth discovery URLs in 401 responses.
  * - LINGOCHUNK_MEDIA_ORIGIN (optional) the https origin of the media storage;
  *   without it phrases play their sound only.
+ * - LINGOCHUNK_FILE_HOSTS  (optional) comma-separated hosts a chat's attached
+ *   files may be fetched from (default ChatGPT's, *.oaiusercontent.com).
  */
 export function loadHttpConfig(env: NodeJS.ProcessEnv = process.env): HttpConfig {
   const baseUrl = validateBaseUrl(env.LINGOCHUNK_BASE_URL ?? DEFAULT_BASE_URL);
@@ -56,7 +62,23 @@ export function loadHttpConfig(env: NodeJS.ProcessEnv = process.env): HttpConfig
     );
   }
   const mediaOrigin = mediaOriginFrom(env.LINGOCHUNK_MEDIA_ORIGIN);
-  return { baseUrl, port, publicOrigin, mediaOrigin };
+  const fileHosts = fileHostsFrom(env.LINGOCHUNK_FILE_HOSTS);
+  return { baseUrl, port, publicOrigin, mediaOrigin, fileHosts };
+}
+
+function fileHostsFrom(raw: string | undefined): readonly string[] {
+  const hosts = (raw ?? "")
+    .split(",")
+    .map((h) => h.trim().toLowerCase())
+    .filter(Boolean);
+  // At least two names after the star: "*.com" would be anybody's.
+  const bad = hosts.find((h) => !/^(\*\.)?[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}$/.test(h) || /^\*\.[^.]+$/.test(h));
+  if (bad) {
+    throw new Error(
+      `LINGOCHUNK_FILE_HOSTS must be host names such as files.example.com or *.example.com, got: ${bad}`,
+    );
+  }
+  return hosts.length ? hosts : DEFAULT_FILE_HOSTS;
 }
 
 /** One exact https origin: a wildcard or a path would let the card load more

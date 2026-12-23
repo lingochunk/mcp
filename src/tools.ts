@@ -7,7 +7,12 @@ import type {
   CallToolResult,
   ToolAnnotations,
 } from "@modelcontextprotocol/sdk/types.js";
-import { ApiError, type LingoChunkClient, type QueryValue } from "./client.js";
+import {
+  ApiError,
+  type LineCorrection,
+  type LingoChunkClient,
+  type QueryValue,
+} from "./client.js";
 import type { Config } from "./config.js";
 import { GUIDES, GUIDE_TOPICS, type GuideTopic } from "./generated/guides.js";
 import { CARD_META, registerPhrasePlayer, whatsPossible } from "./phrases.js";
@@ -15,6 +20,7 @@ import {
   readTranscriptPage,
   type ApiTranscriptSlice,
 } from "./transcript.js";
+import { DEFAULT_FILE_HOSTS, registerUploads } from "./uploads.js";
 
 /** card.v1 kinds (POST /cards with format=card.v1). Mirrors the server's
  *  CardKindV1 / CARD_V1_BLUR_KINDS in lingochunk_shared.models.public_v1. */
@@ -158,6 +164,17 @@ function errorResult(err: unknown): CallToolResult {
         "\nThat teaching pack is reserved for admin accounts - this is not a " +
         "missing scope, so a new token will not help. Drop the 'pack' " +
         "argument to use the default pack instead.";
+    } else if (err.code === "transcript_locked") {
+      text +=
+        "\nThis episode has its meanings, and cards and lessons may stand on " +
+        "its text. A line can still be corrected in the LingoChunk app, " +
+        "which moves those along with it.";
+    } else if (err.code === "byo_enrichment_not_available") {
+      // Also before the generic 403: a plan matter, not the token's.
+      text +=
+        "\nThis is not a token or scope problem: a new token will not help. " +
+        "Tell the user they can upload the recording in the LingoChunk app, " +
+        "where LingoChunk writes the meanings; do not retry.";
     } else if (err.code === "not_in_plan") {
       // Checked before the generic 403 below: the token is fine, the plan is
       // not, so a new token would not help.
@@ -405,6 +422,65 @@ async function commitDraft(
   }
 }
 
+/** Correct misheard lines, wait up to ~40 s for the job, and answer with the
+ *  lines as they are now: their tokens are new, and the draft is written from
+ *  those. */
+async function correctAndPoll(
+  client: LingoChunkClient,
+  submissionId: string,
+  corrections: LineCorrection[],
+): Promise<CallToolResult> {
+  const deadline = Date.now() + POLL_BUDGET_MS;
+  const started = await client.correctTranscript(submissionId, corrections);
+  const { job_id, corrected, unchanged } = started;
+  if (job_id === null) {
+    return jsonResult({
+      status: "completed",
+      corrected,
+      unchanged,
+      message: "Every line already reads as you sent it; nothing was changed.",
+    });
+  }
+  for (;;) {
+    const job = await untilDeadline(() => client.getJob(job_id), deadline);
+    if (job === OUT_OF_TIME) {
+      return jsonResult({
+        status: "processing",
+        corrected,
+        unchanged,
+        message:
+          "Still correcting. Read these lines again with " +
+          "get_translation_source in a moment, and do not draft them before " +
+          "they show the new text.",
+      });
+    }
+    if (job.status === "completed") break;
+    if (job.status === "failed") {
+      return jsonResult({
+        status: "failed",
+        error: job.error,
+        message:
+          "Nothing was changed. Read the lines again with " +
+          "get_translation_source before correcting them once more.",
+      });
+    }
+    await pollPause(deadline);
+  }
+  // The correction is in; not getting the lines back is no failure of it.
+  const lines = await untilDeadline(
+    () => client.getTranslationSource(submissionId, { positions: corrected.join(",") }),
+    Math.max(deadline, Date.now() + 5_000),
+  ).catch(() => OUT_OF_TIME);
+  return jsonResult({
+    status: "completed",
+    corrected,
+    unchanged,
+    ...(typeof lines === "symbol"
+      ? { message: "Read the corrected lines' new tokens with get_translation_source before you draft them." }
+      : { sentences: lines.sentences }),
+  });
+}
+
 /** Commit a language draft, then poll the apply job for up to ~40s. On success
  *  resolve the new sibling's submission id via list_languages. A 409 (the draft
  *  is missing sentence positions) or 403 bubbles up as an ApiError.
@@ -587,6 +663,12 @@ async function planAndPoll(
  *  hosted multi-user HTTP server, where writing to the local filesystem is
  *  meaningless to the caller - so get_audio_clip is not offered and sibling
  *  descriptions stop pointing at it. */
+/** The parts of speech the API knows. */
+const POS_TAGS = [
+  "NOUN", "VERB", "ADJ", "ADV", "PRON", "DET", "ADP", "NUM", "PART", "AUX",
+  "PROPN", "INTJ", "SCONJ", "CCONJ", "PUNCT", "SYM", "X",
+];
+
 /** What a tool does to the user's account, as MCP tool annotations. Clients
  *  act on them: ChatGPT asks the user to confirm every call to a tool not
  *  marked read-only, and Claude groups tools by them for permissions. Every
@@ -641,6 +723,7 @@ export const TOOL_ANNOTATIONS: Readonly<Record<string, ToolAnnotations>> = {
   get_lesson_translation_source: READ,
   get_lesson_path_translation_source: READ,
   get_lesson_writer_brief: READ,
+  get_upload: READ,
   // Guidance and dry runs: they store nothing
   whats_possible: READ,
   play_phrases: READ,
@@ -658,6 +741,8 @@ export const TOOL_ANNOTATIONS: Readonly<Record<string, ToolAnnotations>> = {
   plan_lesson_path: WRITE,
   put_lesson_path_translation: WRITE,
   put_lesson_section_translation: WRITE,
+  start_upload: WRITE,
+  finish_upload: WRITE_REPEATABLE,
   // Can reach other people: a public lesson (a lesson-path part can be one),
   // a creator's note on an episode, an upload into a collection
   save_lesson: PUBLISH,
@@ -665,9 +750,10 @@ export const TOOL_ANNOTATIONS: Readonly<Record<string, ToolAnnotations>> = {
   create_annotation: PUBLISH,
   upload_episode: PUBLISH,
   // Can replace what is there: a stored card (with expected_versions), a
-  // language draft's sentences
+  // language draft's sentences, a misheard line of the transcript
   add_card: REPLACE_OR_DELETE,
   put_language_translations: REPLACE_OR_DELETE,
+  correct_transcript: REPLACE_OR_DELETE,
   // Can replace what other people see: a public lesson, its edition in
   // another language, a creator's note
   update_lesson: REPLACE_AND_PUBLISH,
@@ -768,6 +854,8 @@ export function registerTools(
    *  server is the API's address inside the network. */
   origin: string = config.baseUrl,
   mediaOrigin: string | null = null,
+  /** Where the hosted server may take a chat's attached files from. */
+  fileHosts: readonly string[] = DEFAULT_FILE_HOSTS,
 ): void {
   const local = mode === "local";
   server = withAnnotations(server);
@@ -1051,7 +1139,9 @@ export function registerTools(
         "multi-lesson course ('course', before create_course), flashcards " +
         "('cards', before add_card), creator notes ('annotations', before " +
         "create_annotation), a translation / added language ('add-language', " +
-        "before add_language or the draft flow), a guided discussion " +
+        "before add_language or the draft flow), an episode from the user's " +
+        "own recording whose meanings you write ('upload', before " +
+        "start_upload), a guided discussion " +
         "('discuss'), a part of a lesson path ('guided' - the topic value is " +
         "unchanged, before get_lesson_writer_brief / submit_lesson_section), " +
         "or a reusable skill " +
@@ -1068,7 +1158,8 @@ export function registerTools(
             "Which authoring task: 'lesson' (lesson.v1 documents), 'course' " +
               "(a multi-lesson series), 'cards' (card.v1 flashcards), " +
               "'annotations' (creator notes), 'add-language' (translations / " +
-              "leveled same-language decks), 'discuss' (guided episode " +
+              "leveled same-language decks), 'upload' (a recording from this " +
+              "chat to a finished episode), 'discuss' (guided episode " +
               "discussion), 'guided' (writing parts of a lesson path; the " +
               "topic value is unchanged), " +
               "'skill-author' (turn a finished lesson into a reusable skill) " +
@@ -2043,6 +2134,61 @@ export function registerTools(
   );
 
   server.registerTool(
+    "correct_transcript",
+    {
+      title: "Correct misheard lines",
+      description:
+        "Put right what the transcriber misheard in an episode whose " +
+        "meanings YOU are writing (uploaded with enrichment_mode='agent'), " +
+        "BEFORE you draft them: a wrong word here becomes a wrong card. Send " +
+        "each line whole, as it is spoken; every word keeps its moment in the " +
+        "recording. Correct only what you are sure was misheard (a name, a " +
+        "word that makes no sense there, two words run together, wrong " +
+        "punctuation), never the speaker's own grammar, dialect or slips, and " +
+        "never add what is not said. Also use it for a line that has no " +
+        "'tokens' although it is in the episode's language: send its text " +
+        "with 'language' set, and it gets them. All the lines are corrected " +
+        "or none. Answers with those lines' new 'tokens' to draft from; any " +
+        "draft you had stored for them is dropped. Once the meanings are " +
+        "committed the text is locked (409 transcript_locked). Requires the " +
+        "translations:write scope.",
+      inputSchema: {
+        submission_id: z.string().min(1).describe("The submission id."),
+        corrections: z
+          .array(
+            z.object({
+              position: z
+                .number()
+                .int()
+                .min(0)
+                .describe("0-based sentence position from get_translation_source."),
+              text: z
+                .string()
+                .min(1)
+                .max(2000)
+                .describe("The whole line, corrected."),
+              language: z
+                .string()
+                .min(2)
+                .max(16)
+                .transform((v) => v.trim().toLowerCase())
+                .optional()
+                .describe(
+                  "The language this line is spoken in, only when it was " +
+                    "taken for another.",
+                ),
+            }),
+          )
+          .min(1)
+          .max(40)
+          .describe("1-40 corrected lines."),
+      },
+    },
+    async ({ submission_id, corrections }) =>
+      runResult(() => correctAndPoll(client, submission_id, corrections)),
+  );
+
+  server.registerTool(
     "put_language_translations",
     {
       title: "Put draft translations",
@@ -2057,11 +2203,12 @@ export function registerTools(
         "source's 'pivot_language') is legal only for a bare lesson uploaded " +
         "with enrichment_mode='agent' and fills it IN PLACE instead of " +
         "minting a sibling; only there is the optional 'token_details' " +
-        "(cefr/gender per token) applied. The server validates each sentence " +
+        "(cefr, gender and a corrected lemma/pos per token) applied. The " +
+        "server validates each sentence " +
         "against the real transcript and returns a 'rejected' list " +
         "(meanings_length_mismatch with expected/got, unknown position, " +
         "oversize strings, token_details_length_mismatch, invalid_cefr, " +
-        "gender_too_long) while " +
+        "gender_too_long, invalid_lemma, invalid_pos) while " +
         "ACCEPTING the rest - fix the rejected ones and PUT them again. " +
         "'sentences_drafted' / 'sentence_count' track completeness. Set " +
         "'generator' to the model producing the translations, for provenance. " +
@@ -2127,11 +2274,32 @@ export function registerTools(
                           "writes it (der/die/das, un/une, de/het; 10 chars " +
                           "max), or null.",
                       ),
+                    lemma: z
+                      .string()
+                      .min(1)
+                      .max(80)
+                      .optional()
+                      .describe(
+                        "The right dictionary form, ONLY where the source's " +
+                          "'lemma' is wrong. A verb with a separated prefix " +
+                          "or particle gets its whole form ('anfangen').",
+                      ),
+                    pos: z
+                      .string()
+                      .transform((v) => v.trim().toUpperCase())
+                      .refine((v) => POS_TAGS.includes(v), {
+                        message: `pos must be one of ${POS_TAGS.join(", ")}`,
+                      })
+                      .optional()
+                      .describe(
+                        "The right part of speech, ONLY where the source's " +
+                          "'pos' is wrong. PROPN (a name) makes no study word.",
+                      ),
                   }),
                 )
                 .optional()
                 .describe(
-                  "COLD FILL ONLY: optional cefr/gender per token, same order " +
+                  "COLD FILL ONLY: optional cefr/gender/lemma/pos per token, same order " +
                     "and exact length as 'meanings'. Applied when filling a " +
                     "bare lesson's own language; omit it entirely for an " +
                     "ordinary sibling or leveled draft.",
@@ -2159,6 +2327,8 @@ export function registerTools(
                   token_details: s.token_details.map((d) => ({
                     cefr: d.cefr ?? null,
                     gender: d.gender ?? null,
+                    ...(d.lemma ? { lemma: d.lemma } : {}),
+                    ...(d.pos ? { pos: d.pos } : {}),
                   })),
                 }
               : {}),
@@ -2981,6 +3151,8 @@ export function registerTools(
     async ({ lesson_id }) =>
       runJson(() => client.getLessonViewUrl(lesson_id)),
   );
+
+  registerUploads(server, client, errorResult, local ? null : fileHosts);
 
   if (local) {
     server.registerTool(

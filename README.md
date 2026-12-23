@@ -24,7 +24,7 @@ required, everything happens by talking to an AI assistant.
 
 ## What it gives an agent
 
-Forty-nine tools (forty-seven on the hosted server, which cannot read or write
+Fifty-three tools (fifty-one on the hosted server, which cannot read or write
 files on your computer). Twenty-three read from your account; twenty-one write
 to it, ten of them able to replace or delete something; four help you compose
 and store nothing: `whats_possible` answers "what can I do here?" with a
@@ -56,9 +56,12 @@ decide when to ask.
 | `get_audio_clip` | `content:read` | Cuts a short native-audio snippet, **saves it to a local file**, and returns `{path, media_type, size_bytes}` for embedding in lessons. Local server only. |
 | `get_study_stats` | `stats:read` | Your study record: today against your daily goal, the streak, lifetime totals, a day-by-day window and your study settings. |
 | `upload_episode` | `submissions:write` | Uploads an audio or video file **from your computer** for processing (optionally into a collection you own). Retrying the same file with the same settings within a day returns the first upload instead of a second charge. Local server only; needs Node.js 20 or later. |
+| `start_upload` | `submissions:write` | Adds a recording **from a chat, in any client**: returns a link where you choose the file (no sign-in; it takes one file and lasts a day). A client that can run commands also gets the one that sends the file itself, and on the hosted server ChatGPT can hand over a file you attached. LingoChunk transcribes it and your assistant writes the meanings. Needs the plan feature `byo_enrichment`. |
+| `get_upload` | `submissions:write` | Whether that file has arrived, and the new episode's id. |
+| `finish_upload` | `submissions:write` | Turns a file the assistant sent itself into an episode. Repeating it never makes a second one. |
 | `get_submission_status` | `submissions:write` | An upload's processing status (step, progress, errors, detected languages): poll it until `ready`. |
 | `list_collections` | `submissions:write` | The collections you can publish an upload to. |
-| `get_authoring_guide` | none | Returns the full craft guide for `topic` (`overview`, `lesson`, `course`, `cards`, `annotations`, `add-language`, `discuss`, `guided`, `skill-author`) - the same content as the bundled skills, embedded in the package so remote clients get it too. Call it before composing. |
+| `get_authoring_guide` | none | Returns the full craft guide for `topic` (`overview`, `lesson`, `course`, `cards`, `annotations`, `add-language`, `upload`, `discuss`, `guided`, `skill-author`) - the same content as the bundled skills, embedded in the package so remote clients get it too. Call it before composing. |
 | `list_decks` | `cards:write` or `decks:export` | Your study decks with card counts, for picking a `deck_id` to add to or export. |
 | `add_card` | `cards:write` | Adds a card to your review queue (FSRS, starts new). Preferred: the `card.v1` kinds (`word`, `phrase`, `collocation`, `idiom`, `chunk`, `grammar`, `cloze`, `contrast`, `qa`, `production`) anchored to a verbatim transcript sentence - the server derives the highlight/blur painting and native-audio clip, so the card matches the app's own. Legacy: `kind=vocab` from your vocabulary, or `kind=custom` front/back. Omit `deck_id` to use the deck for the card's own submission. Changing a card that exists is deliberate: pass `expected_versions` (the ids and versions from the earlier answer); it keeps its review history. |
 | `export_anki_deck` | `decks:export` | Exports a deck to Anki `.apkg` (no LLM), polling internally; returns a download URL when ready. A deck with no linked episode can't be exported. |
@@ -75,8 +78,9 @@ decide when to ask.
 | `delete_course` | `lessons:write` | Deletes one course by id (destructive to the grouping, idempotent). Its lessons SURVIVE - their `course_id` is set null, un-grouping them; authored content is never deleted. |
 | `list_languages` | `content:read` | An episode's target languages and how to add more: the fan-out group so far (each with its own submission id + status), `available_targets` (ordinary Groq targets), `simplify_targets` (leveled same-language codes like `de-a2`) and in-progress drafts. |
 | `get_translation_source` | `content:read` | Pages the primary's sentences to translate yourself: source text, the pivot-language gloss per sentence and per token (which fixes each word's sense). Feeds the draft flow. Empty glosses throughout mean a **bare** episode, awaiting a cold fill. |
+| `correct_transcript` | `translations:write` | Puts misheard lines right before the meanings are written, on an episode your own assistant is finishing. Every word keeps its moment in the recording, and the lines come back with their new tokens. Locked once the meanings are committed. |
 | `add_language` | `translations:write` | Fans an episode out into 1-10 extra **ordinary** target languages server-side (Groq, no tokens of yours); returns a job per language. Leveled same-language codes are rejected here - use the draft flow. |
-| `put_language_translations` | `translations:write` | Uploads a batch (1-100) of agent-written draft sentences (whole-sentence translation + one meaning per token) for a target or leveled language; returns per-sentence rejections to repair. Targeting a bare episode's OWN language is the cold fill, and takes optional per-token `cefr`/`gender`. |
+| `put_language_translations` | `translations:write` | Uploads a batch (1-100) of agent-written draft sentences (whole-sentence translation + one meaning per token) for a target or leveled language; returns per-sentence rejections to repair. Targeting a bare episode's OWN language is the cold fill, and takes optional per-token `cefr`/`gender` and corrections of a wrong `lemma`/`pos`. |
 | `commit_language` | `translations:write` | Validates a complete draft and applies it, minting the sibling deck; polls the job and returns the new submission id when ready. A cold fill applies in place instead - no sibling, no language slot - and un-bares the episode. |
 | `discard_language_draft` | `translations:write` | Deletes the in-progress draft rows for a language (destructive; never a committed sibling). |
 | `get_lesson_translation_source` | `translations:write` | Everything needed to translate ONE lesson into one language: its meta-language strings as path-addressed units (each `render` or `adapt`), the sibling/edition state, and the `version` token to echo back. Target-language text passes through unchanged. |
@@ -130,7 +134,7 @@ answers 403 `not_in_plan` and names the feature; a new token will not help.
   60 s that ChatGPT and Codex allow one tool call. A job still running is
   reported with how to check on it later.
 
-Plus nine skills:
+Plus ten skills:
 
 - **`lingochunk-overview`** - the "what can I do?" tour: a short menu of
   every area (with an example prompt each) and instructions to answer
@@ -165,6 +169,9 @@ Plus nine skills:
   culture-bound references) and attaches a short markdown creator note to each
   exact span: an iris tint + note sheet for you, a forward-only note card for
   your followers.
+- **`lingochunk-upload`** - from a recording in your chat to a finished
+  episode: getting the file in, correcting what was misheard, writing the
+  meanings and fixing the dictionary forms.
 - **`lingochunk-skill-author`** - the meta-skill: generalises a lesson you
   have refined (say, through the app's Co-edit mode) into a NEW reusable
   skill - structure and voice kept, episode content replaced by
@@ -252,7 +259,7 @@ token as a Bearer credential:
 
 Differences from the local server: `get_audio_clip` and `upload_episode` are
 unavailable (they write or read files, which only makes sense on your own
-machine - use `get_audio_url`, and upload in the app), and
+machine - use `get_audio_url` and `start_upload` instead), and
 skills don't auto-load (the server exposes each skill as an MCP **prompt**,
 and agents can pull the same guidance through the `get_authoring_guide` tool).
 
@@ -396,6 +403,7 @@ API (the API stays the sole authority; the server stores nothing). A
 |---|---|---|---|
 | `LINGOCHUNK_MCP_PORT` | no | `8100` | Listen port (`PORT` honoured as fallback). |
 | `LINGOCHUNK_MEDIA_ORIGIN` | no | none | The one https origin where the API's videos are stored. The phrase card may then show an episode's own video; without it phrases play their sound only. |
+| `LINGOCHUNK_FILE_HOSTS` | no | `*.oaiusercontent.com` | Hosted server only: the hosts a chat's attached files may be fetched from, comma separated. A file kept anywhere else is not fetched, and the user gets the upload link instead. |
 | `LINGOCHUNK_BASE_URL` | no | `https://lingochunk.com` | API origin; co-located deployments should point at the loopback origin. |
 
 Endpoints: `POST /mcp` (the MCP wire), `GET /health` (liveness).
@@ -423,6 +431,7 @@ skills/lingochunk-guided/               the lesson-path writer-loop skill
 skills/lingochunk-cards/                the flashcard (card.v1) skill
 skills/lingochunk-discuss/              the "discuss an episode" skill
 skills/lingochunk-add-language/         the add-language / draft-translation / cold-fill skill
+skills/lingochunk-upload/               the recording-to-episode skill
 skills/lingochunk-annotate/             the useful-expression annotation skill
 skills/lingochunk-skill-author/         the meta-skill: lesson -> reusable skill
 skills/*/examples/                      example lesson.v1 documents (CI-validated)

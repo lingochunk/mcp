@@ -215,6 +215,9 @@ Flow:
 1. **Page the source** with `get_translation_source` until
    `next_from_position` is null, as in the draft path. Note `pivot_language`
    (your target) and `source_language`.
+   **Correct what was misheard first**, with `correct_transcript` (topic
+   `upload`, step 3, says what to look for): each line you correct gets new
+   tokens, and once the meanings are committed the text is locked.
 2. **Work sentence by sentence, in batches of 25-50.** For each sentence:
    read (or write) the whole-sentence translation FIRST, then gloss every
    token consistently with that one reading. See the rules below.
@@ -267,8 +270,8 @@ resolves every ambiguity, so the reading has to come from the sentence:
 ### Optional extras: `token_details`
 
 Per sentence you may send `token_details`, an array the SAME length as
-`meanings`, each entry `{cefr, gender}` - both optional, both `null` when you
-are not confident:
+`meanings`, each entry `{cefr, gender, lemma, pos}` - all optional, the first two
+`null` when you are not confident:
 
 - **`cefr`**: the CEFR level of that token's lemma (`A1`-`C2`), a property of
   the word itself, not of this sentence. It is what drives the app's level
@@ -276,8 +279,14 @@ are not confident:
 - **`gender`**: the grammatical gender marker for a noun, written the way the
   language writes it (`der` / `die` / `das`, `un` / `une`, `de` / `het`), 10
   characters at most. Nouns only; leave it `null` everywhere else.
+- **`lemma`** and **`pos`**: corrections, not descriptions. Send one ONLY for a
+  token whose own `lemma` or `pos` in the source is wrong, and leave it out
+  everywhere else. The vocabulary is grouped by lemma, so a wrong one makes a
+  study word that does not exist. A verb with a separated prefix or particle
+  gets its whole form (`fing ... an` -> `anfangen` on "fing"); a name is `PROPN`
+  and makes no study word.
 
-Send them only when you are confident: a wrong level or gender is worse than
+Send the level and the gender only when you are confident: a wrong level or gender is worse than
 none, because anything you leave `null` is filled from LingoChunk's shared
 lexicon at commit, for free. Omit `token_details` entirely for a sentence (or
 for the whole episode) if you have nothing to add. The field is read only in

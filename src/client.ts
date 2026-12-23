@@ -116,6 +116,59 @@ export interface AddLanguagesResult {
 export interface TokenDetail {
   cefr: string | null;
   gender: string | null;
+  /** Sent only to correct the source's own; absent keeps it. */
+  lemma?: string;
+  pos?: string;
+}
+
+/** One misheard line of the transcript, as it is really spoken. */
+export interface LineCorrection {
+  position: number;
+  text: string;
+  language?: string;
+}
+
+/** Result of POST /submissions/{id}/transcript/corrections. */
+export interface CorrectTranscriptResult {
+  /** null when every line already read as sent. */
+  job_id: string | null;
+  corrected: number[];
+  unchanged: number[];
+}
+
+/** What an uploaded recording should become, and the file when it is known. */
+export interface CreateUploadBody {
+  native_language: string;
+  learning_language?: string;
+  level?: string;
+  title?: string;
+  notify?: boolean;
+  enrichment_mode?: "agent" | "server";
+  file_name?: string;
+  size_bytes?: number;
+  content_type?: string;
+}
+
+/** Where to PUT a file, with exactly these headers. */
+export interface UploadAddress {
+  url: string;
+  headers: Record<string, string>;
+  expires_in: number;
+}
+
+/** An upload asked for from a chat (POST /uploads). */
+export interface Upload {
+  upload_id: string;
+  status: "waiting" | "sending" | "received";
+  submission_id?: string | null;
+  job_id?: string | null;
+  problem?: string | null;
+  expires_at: string;
+  /** The link for the user; given once, when the upload is made. */
+  page_url?: string | null;
+  put?: UploadAddress | null;
+  max_bytes: number;
+  accepted: string[];
 }
 
 /** One draft sentence in a PUT batch: whole-sentence target text (null = no
@@ -870,6 +923,19 @@ export class LingoChunkClient {
     );
   }
 
+  /** Put misheard lines right before the meanings are written: one job for
+   *  all of them, to poll via getJob. 409 `transcript_locked` once the
+   *  episode has its meanings. */
+  correctTranscript(
+    submissionId: string,
+    corrections: LineCorrection[],
+  ): Promise<CorrectTranscriptResult> {
+    return this.postJson(
+      `/submissions/${encodeURIComponent(submissionId)}/transcript/corrections`,
+      { corrections },
+    );
+  }
+
   /** (c) Trigger the server-side Groq fan-out into extra ordinary target
    *  languages; returns a job per accepted language plus per-code skips. */
   addLanguages(
@@ -1127,6 +1193,21 @@ export class LingoChunkClient {
     return this.getJson(
       `/submissions/${encodeURIComponent(submissionId)}/status`,
     );
+  }
+
+  /** Ask for an upload: the link for the user, and an address to send the
+   *  file to when its name and size are given (submissions:write). */
+  createUpload(body: CreateUploadBody): Promise<Upload> {
+    return this.postJson("/uploads", body);
+  }
+
+  getUpload(uploadId: string): Promise<Upload> {
+    return this.getJson(`/uploads/${encodeURIComponent(uploadId)}`);
+  }
+
+  /** Make the episode from the file that was sent. Safe to repeat. */
+  finishUpload(uploadId: string): Promise<Upload> {
+    return this.postJson(`/uploads/${encodeURIComponent(uploadId)}/finish`);
   }
 
   /** The collections the caller may publish an upload to (submissions:write). */

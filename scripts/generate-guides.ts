@@ -20,6 +20,7 @@ export const GUIDE_SOURCES: { topic: string; skill: string }[] = [
   { topic: "cards", skill: "lingochunk-cards" },
   { topic: "annotations", skill: "lingochunk-annotate" },
   { topic: "add-language", skill: "lingochunk-add-language" },
+  { topic: "upload", skill: "lingochunk-upload" },
   { topic: "discuss", skill: "lingochunk-discuss" },
   { topic: "guided", skill: "lingochunk-guided" },
   { topic: "skill-author", skill: "lingochunk-skill-author" },

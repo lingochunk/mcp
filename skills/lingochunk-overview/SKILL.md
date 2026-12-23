@@ -68,10 +68,13 @@ For every learner:
    glossed in easier A2 German).
    Example: *"Add Polish and Turkish to episode 12."* or *"Make a simplified
    German (A2) version of it."*
-9. **Upload an episode** (no guide; only when this server runs on the
-   user's own computer, where `upload_episode` is offered) - send an audio
-   or video file to the library and follow it until it is ready.
-   Example: *"Upload ~/Downloads/podcast-42.mp3 as a B1 Spanish episode."*
+9. **Add a recording of your own** (topic `upload`) - send an audio or video
+   file from this chat, or by a link that `start_upload` gives; LingoChunk
+   transcribes it with the time of every word and you write the translation
+   and the meanings. Needs the plan feature `byo_enrichment`; without it the
+   user uploads in the app. (Where `upload_episode` is offered, this server
+   runs on the user's own computer and can also send a file by its path.)
+   Example: *"Here is a recording of my Spanish class. Make it an episode."*
 
 For creators (per-account features):
 

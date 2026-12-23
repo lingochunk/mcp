@@ -3150,6 +3150,347 @@
         ]
       }
     },
+    "/api/v1/uploads": {
+      "post": {
+        "tags": [
+          "public-v1"
+        ],
+        "summary": "Create Upload",
+        "description": "Ask for an upload when you cannot send the file in a request, as an\nassistant in a chat cannot. The answer has a link for your user to open\nand choose the file; with ``file_name`` and ``size_bytes`` it also has an\naddress you can PUT the file to yourself (then call ``finish``).\n\nEverything about the lesson is chosen here, and a choice we cannot use is\nrefused now, before anyone sends a file. Then poll the upload until it is\n``received``, and the submission's status until it is ``ready``.\n\nThe link needs no sign-in, takes one file, and ends after a day or when\nyour token is revoked. Requires the plan feature ``byo_enrichment``.\n\n**Requires scope:** `submissions:write`",
+        "operationId": "create_upload_api_v1_uploads_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateUploadRequestV1"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UploadV1"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request parameters",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorV1"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body exceeds the size cap",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorV1"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Uploads are unavailable on this server, or paused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorV1"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid API token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorV1"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the scope this endpoint requires",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorV1"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limit exceeded. The `Retry-After` response header gives the number of seconds to wait.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorV1"
+                }
+              }
+            }
+          }
+        },
+        "x-required-scopes": [
+          "submissions:write"
+        ]
+      }
+    },
+    "/api/v1/uploads/{upload_id}": {
+      "get": {
+        "tags": [
+          "public-v1"
+        ],
+        "summary": "Get Upload",
+        "description": "Whether the file has come. Once ``received``, ``submission_id`` is the\nnew lesson.\n\n**Requires scope:** `submissions:write`",
+        "operationId": "get_upload_api_v1_uploads__upload_id__get",
+        "parameters": [
+          {
+            "name": "upload_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Upload Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UploadV1"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found or not accessible",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorV1"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid API token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorV1"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the scope this endpoint requires",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorV1"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limit exceeded. The `Retry-After` response header gives the number of seconds to wait.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorV1"
+                }
+              }
+            }
+          }
+        },
+        "x-required-scopes": [
+          "submissions:write"
+        ]
+      }
+    },
+    "/api/v1/uploads/{upload_id}/finish": {
+      "post": {
+        "tags": [
+          "public-v1"
+        ],
+        "summary": "Finish Upload",
+        "description": "Make the lesson from the file you PUT. Only needed when you sent it\nyourself: the page behind the link finishes on its own. Sending it twice\nmakes one lesson.\n\n**Requires scope:** `submissions:write`",
+        "operationId": "finish_upload_api_v1_uploads__upload_id__finish_post",
+        "parameters": [
+          {
+            "name": "upload_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Upload Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UploadV1"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request parameters",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorV1"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found or not accessible",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorV1"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict; the ErrorV1 `code` names the case",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorV1"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body exceeds the size cap",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorV1"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Uploads are unavailable on this server, or paused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorV1"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid API token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorV1"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the scope this endpoint requires",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorV1"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limit exceeded. The `Retry-After` response header gives the number of seconds to wait.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorV1"
+                }
+              }
+            }
+          }
+        },
+        "x-required-scopes": [
+          "submissions:write"
+        ]
+      }
+    },
     "/api/v1/submissions/{submission_id}/languages": {
       "get": {
         "tags": [
@@ -3362,7 +3703,7 @@
           "public-v1"
         ],
         "summary": "Get Translation Source",
-        "description": "A page of source sentences to translate: the source text, the pivot\ntranslation, and the ordered tokens with their pivot meanings. Page with\n``from_position`` / ``next_from_position``. Only a READY primary submission\nis a valid source.\n\n**Requires scope:** `content:read`",
+        "description": "A page of source sentences to translate: the source text, the pivot\ntranslation, and the ordered tokens with their pivot meanings. Page with\n``from_position`` / ``next_from_position``, or name single lines with\n``positions``. Only a READY primary submission is a valid source.\n\n**Requires scope:** `content:read`",
         "operationId": "get_translation_source_api_v1_submissions__submission_id__translation_source_get",
         "parameters": [
           {
@@ -3396,6 +3737,26 @@
               "default": 50,
               "title": "Limit"
             }
+          },
+          {
+            "name": "positions",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 1000,
+                  "pattern": "^\\d{1,6}(,\\d{1,6}){0,99}$"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only these lines, by their 'position', comma separated (at most 100): the ones just corrected, say. Paging is ignored",
+              "title": "Positions"
+            },
+            "description": "Only these lines, by their 'position', comma separated (at most 100): the ones just corrected, say. Paging is ignored"
           }
         ],
         "responses": {
@@ -3480,6 +3841,130 @@
         },
         "x-required-scopes": [
           "content:read"
+        ]
+      }
+    },
+    "/api/v1/submissions/{submission_id}/transcript/corrections": {
+      "post": {
+        "tags": [
+          "public-v1"
+        ],
+        "summary": "Correct Transcript",
+        "description": "Put right what the transcriber misheard, before you write the meanings.\n\nFor a lesson uploaded with ``enrichment_mode=agent`` whose meanings are\nnot committed yet. Send the whole corrected line; every word keeps its\nmoment in the recording. The job makes the lines' tokens again, so poll it\nvia /v1/jobs/{job_id} and then read those lines' new tokens from\ntranslation-source (``positions``) before drafting them. A draft already\nstored for a corrected line is dropped.\n\nA line that came with no tokens although it is in the lesson's language\ngets them when it is sent here, its text unchanged or not; add\n``language`` when it was stored under another language.\n\n409 ``transcript_locked`` once the meanings are committed (the text is\nthen corrected in the app), and for a lesson LingoChunk's own AI\nenriched.\n\n**Requires scope:** `translations:write`",
+        "operationId": "correct_transcript_api_v1_submissions__submission_id__transcript_corrections_post",
+        "parameters": [
+          {
+            "name": "submission_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Submission Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CorrectTranscriptRequestV1"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CorrectTranscriptResultV1"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request parameters",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorV1"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found or not accessible",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorV1"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict; the ErrorV1 `code` names the case",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorV1"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid API token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorV1"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the scope this endpoint requires",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorV1"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limit exceeded. The `Retry-After` response header gives the number of seconds to wait.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorV1"
+                }
+              }
+            }
+          }
+        },
+        "x-required-scopes": [
+          "translations:write"
         ]
       }
     },
@@ -6661,6 +7146,66 @@
         "title": "CommitLanguageResultV1",
         "description": "The enqueued commit job for a drafted language."
       },
+      "CorrectTranscriptRequestV1": {
+        "properties": {
+          "corrections": {
+            "items": {
+              "$ref": "#/components/schemas/LineCorrectionV1"
+            },
+            "type": "array",
+            "maxItems": 100,
+            "minItems": 1,
+            "title": "Corrections",
+            "description": "1..100 corrected lines"
+          }
+        },
+        "type": "object",
+        "required": [
+          "corrections"
+        ],
+        "title": "CorrectTranscriptRequestV1",
+        "description": "Misheard lines to put right, before the meanings are committed."
+      },
+      "CorrectTranscriptResultV1": {
+        "properties": {
+          "job_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Job Id",
+            "description": "Job id to poll via /v1/jobs/{job_id}; null when every line already reads as sent, so there is nothing to do"
+          },
+          "corrected": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Corrected",
+            "description": "Positions the job corrects"
+          },
+          "unchanged": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Unchanged",
+            "description": "Positions that already read as sent and are left alone"
+          }
+        },
+        "type": "object",
+        "required": [
+          "job_id",
+          "corrected",
+          "unchanged"
+        ],
+        "title": "CorrectTranscriptResultV1",
+        "description": "The enqueued correction job."
+      },
       "CourseCreateRequest": {
         "properties": {
           "title": {
@@ -6852,6 +7397,116 @@
         ],
         "title": "CreateAnnotationV1",
         "description": "Create a creator annotation on a sentence span (or the whole sentence).\n\n``char_start``/``char_end`` are both present for a span note and both null\nfor a whole-sentence note (enforced server-side). Offsets are UNICODE\nCODE-POINT offsets into the sentence ``display`` from GET /transcript.\n``selected_text`` is never accepted from the client - the server snapshots\nthe display slice and echoes it back so you can verify the span."
+      },
+      "CreateUploadRequestV1": {
+        "properties": {
+          "native_language": {
+            "type": "string",
+            "maxLength": 20,
+            "title": "Native Language",
+            "description": "Language for translations (ISO 639-1)"
+          },
+          "learning_language": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 20
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Learning Language",
+            "description": "Language spoken in the recording. Omit it, or pass 'auto', to have it identified from the recording"
+          },
+          "level": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 10
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Level",
+            "description": "CEFR level (A1-C2) the user chose for this recording. Omit it to start from A2"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 255
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title",
+            "description": "Lesson title; defaults to the file's name"
+          },
+          "notify": {
+            "type": "boolean",
+            "title": "Notify",
+            "description": "Email the user when processing finishes",
+            "default": false
+          },
+          "enrichment_mode": {
+            "type": "string",
+            "enum": [
+              "agent",
+              "server"
+            ],
+            "title": "Enrichment Mode",
+            "description": "'agent' (default): transcription only, and your own agent writes the meanings through the translations endpoints. 'server': LingoChunk writes them",
+            "default": "agent"
+          },
+          "file_name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 512
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "File Name",
+            "description": "The file's name with its extension, when you can send the file yourself: with size_bytes, the answer carries a 'put' address"
+          },
+          "size_bytes": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Size Bytes",
+            "description": "The file's exact size in bytes"
+          },
+          "content_type": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 255
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Content Type",
+            "description": "The file's audio/* or video/* type"
+          }
+        },
+        "type": "object",
+        "required": [
+          "native_language"
+        ],
+        "title": "CreateUploadRequestV1",
+        "description": "What the lesson should be, and optionally the file that is coming."
       },
       "CreditLicenseV1": {
         "properties": {
@@ -7545,7 +8200,7 @@
               }
             ],
             "title": "Token Details",
-            "description": "Optional per-token cefr/gender, same order and length as 'meanings'. Only useful when filling a submission's OWN language in place (BYO enrichment); ignored fields may be null"
+            "description": "Optional per-token cefr/gender/lemma/pos, same order and length as 'meanings'. Only useful when filling a submission's OWN language in place (BYO enrichment); ignored fields may be null"
           }
         },
         "type": "object",
@@ -11827,6 +12482,42 @@
         "title": "LibraryListV1",
         "description": "A page of library items with an opaque continuation cursor."
       },
+      "LineCorrectionV1": {
+        "properties": {
+          "position": {
+            "type": "integer",
+            "title": "Position",
+            "description": "The line's position in the transcript"
+          },
+          "text": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Text",
+            "description": "The whole line as it is spoken, corrected. Change only what was misheard: the words stay tied to the recording"
+          },
+          "language": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 20
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Language",
+            "description": "The language the line is spoken in, only when it was stored wrongly (a line of the lesson's language heard as another has no tokens until it is put right)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "position",
+          "text"
+        ],
+        "title": "LineCorrectionV1",
+        "description": "What one line of the recording really says."
+      },
       "ListenEmbedBlock": {
         "properties": {
           "id": {
@@ -12156,7 +12847,7 @@
           "reason": {
             "type": "string",
             "title": "Reason",
-            "description": "unknown_position | meanings_length_mismatch | meaning_too_long | translation_too_long | token_details_length_mismatch | invalid_cefr | gender_too_long"
+            "description": "unknown_position | meanings_length_mismatch | meaning_too_long | translation_too_long | token_details_length_mismatch | invalid_cefr | gender_too_long | invalid_lemma | invalid_pos"
           },
           "expected": {
             "anyOf": [
@@ -13130,6 +13821,30 @@
             ],
             "title": "Gender",
             "description": "Grammatical gender marker for nouns, the lesson language's own (der/die/das, un/une, de/het, ...), or null; any other value is dropped and the server fills the gender from its dictionary"
+          },
+          "lemma": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lemma",
+            "description": "The token's right dictionary form, only where the source's 'lemma' is wrong (or missing); null or absent keeps the source's. Give a verb with a separated prefix or particle its whole form ('anfangen', 'find out'). Applied only when filling a submission's OWN language in place"
+          },
+          "pos": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pos",
+            "description": "The token's right part of speech, only where the source's 'pos' is wrong (or UNKNOWN): one of NOUN, VERB, ADJ, ADV, PRON, DET, ADP, NUM, PART, AUX, PROPN, INTJ, SCONJ, CCONJ, PUNCT, SYM, X. Names are PROPN and make no study word. Applied only when filling a submission's OWN language in place"
           }
         },
         "type": "object",
@@ -13679,6 +14394,144 @@
         ],
         "title": "UpdateAnnotationV1",
         "description": "Replace an annotation's note (the only editable field)."
+      },
+      "UploadAddressV1": {
+        "properties": {
+          "url": {
+            "type": "string",
+            "title": "Url",
+            "description": "Address to PUT the file's bytes to. It accepts one file of exactly the size you gave, and nothing else"
+          },
+          "method": {
+            "type": "string",
+            "title": "Method",
+            "description": "Always PUT",
+            "default": "PUT"
+          },
+          "headers": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Headers",
+            "description": "Headers the PUT must carry"
+          },
+          "expires_in": {
+            "type": "integer",
+            "title": "Expires In",
+            "description": "Seconds until the address stops working"
+          }
+        },
+        "type": "object",
+        "required": [
+          "url",
+          "headers",
+          "expires_in"
+        ],
+        "title": "UploadAddressV1",
+        "description": "Where to send the file: one PUT with exactly these headers."
+      },
+      "UploadV1": {
+        "properties": {
+          "upload_id": {
+            "type": "string",
+            "title": "Upload Id",
+            "description": "Identifier of the upload"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status",
+            "description": "'waiting' (no file yet), 'sending' (an address was given out; not finished) or 'received' (the lesson exists; see submission_id)"
+          },
+          "submission_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Submission Id",
+            "description": "The new lesson, once received; poll /v1/submissions/{id}/status until 'ready'"
+          },
+          "job_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Job Id",
+            "description": "Its processing job"
+          },
+          "problem": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Problem",
+            "description": "Why the last file could not be used; another can be sent"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Expires At",
+            "description": "When the upload and its link end"
+          },
+          "page_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Page Url",
+            "description": "The link for the USER to open and choose the file; no sign-in needed. Given once, when the upload is created. Show it only to the user: whoever has it can add one file to their account"
+          },
+          "put": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UploadAddressV1"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Where to send the file yourself, when you gave its name and size; then call finish"
+          },
+          "max_bytes": {
+            "type": "integer",
+            "title": "Max Bytes",
+            "description": "The largest file the plan allows"
+          },
+          "accepted": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Accepted",
+            "description": "File extensions accepted"
+          }
+        },
+        "type": "object",
+        "required": [
+          "upload_id",
+          "status",
+          "expires_at",
+          "max_bytes",
+          "accepted"
+        ],
+        "title": "UploadV1",
+        "description": "An upload you asked for: how the file can come, and what became of it."
       },
       "ValidationError": {
         "properties": {
