@@ -1,0 +1,214 @@
+import { readFileSync } from "node:fs";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import { LingoChunkClient } from "../src/client.js";
+import { CARD_HTML } from "../src/generated/card.js";
+import {
+  CARD_URI,
+  pickHits,
+  SERVER_INSTRUCTIONS,
+  type Choice,
+  type Phrase,
+} from "../src/phrases.js";
+import { registerTools } from "../src/tools.js";
+import { renderCardModule } from "../scripts/generate-card.js";
+
+const config = { baseUrl: "http://api.internal:8000", token: "lcp_x", clipDir: "" };
+const youtube = {
+  text: "From Example Channel · 0:04",
+  playback: "youtube_embed_only",
+  video_url: "https://youtu.be/abc",
+  moment: { url: "https://youtu.be/abc?t=4" },
+};
+
+function hit(submission: string, position: number, text: string, credit: unknown = null) {
+  return {
+    submission: { id: submission, title: `Episode ${submission}` },
+    position,
+    text,
+    translation: `${text} (en)`,
+    start: 0.05,
+    end: 2,
+    lang: "de",
+    credit,
+  };
+}
+
+let routes: Record<string, (url: URL) => Response>;
+const asked: string[] = [];
+
+async function connect(): Promise<Client> {
+  const server = new McpServer({ name: "t", version: "0" }, { instructions: SERVER_INSTRUCTIONS });
+  registerTools(server, new LingoChunkClient(config), config, "remote", "https://lingochunk.example");
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: "t", version: "0" });
+  await Promise.all([server.connect(a), client.connect(b)]);
+  return client;
+}
+
+const call = async (name: string, args: Record<string, unknown> = {}) =>
+  (await (await connect()).callTool({ name, arguments: args })) as CallToolResult;
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+const textOf = (r: CallToolResult) => (r.content[0] as { text: string }).text;
+const phrasesOf = (r: CallToolResult) =>
+  (r.structuredContent as { phrases: Phrase[] }).phrases;
+
+beforeEach(() => {
+  asked.length = 0;
+  routes = {};
+  vi.stubGlobal("fetch", async (input: URL | string) => {
+    const url = new URL(String(input));
+    asked.push(url.pathname + url.search);
+    const route = Object.entries(routes).find(([end]) => url.pathname.endsWith(end));
+    return route ? route[1](url) : json({ detail: "no route" }, 404);
+  });
+});
+afterEach(() => vi.unstubAllGlobals());
+
+describe("the card", () => {
+  it("matches ui/card.html (run `npm run generate` after an edit)", () => {
+    const html = readFileSync(new URL("../ui/card.html", import.meta.url), "utf8");
+    const module = readFileSync(new URL("../src/generated/card.ts", import.meta.url), "utf8");
+    expect(CARD_HTML).toBe(html);
+    expect(module).toBe(renderCardModule(html));
+  });
+
+  it("is served as an MCP Apps page that reaches no outside address", async () => {
+    const { contents } = await (await connect()).readResource({ uri: CARD_URI });
+    expect(contents[0]!.mimeType).toBe("text/html;profile=mcp-app");
+    expect(contents[0]!._meta).toEqual({ ui: { prefersBorder: false } });
+    expect(CARD_HTML).not.toMatch(/(src|href)="https?:|fetch\(|innerHTML/);
+  });
+
+  it("is named by both tools that draw it, and the sound tool is for the card only", async () => {
+    const { tools } = await (await connect()).listTools();
+    const meta = (name: string) => tools.find((t) => t.name === name)!._meta as any;
+    expect(meta("play_phrases").ui.resourceUri).toBe(CARD_URI);
+    expect(meta("whats_possible").ui.resourceUri).toBe(CARD_URI);
+    expect(meta("get_phrase_audio").ui.visibility).toEqual(["app"]);
+  });
+});
+
+describe("play_phrases", () => {
+  it("falls back to the text when the word list has no examples", async () => {
+    routes["/sentences/search"] = (url) =>
+      json({ hits: url.searchParams.has("q") ? [hit("a", 7, "Obwohl es regnet.")] : [] });
+    const result = await call("play_phrases", { find: "obwohl", language: "DE" });
+    expect(phrasesOf(result)[0]).toMatchObject({
+      text: "Obwohl es regnet.",
+      start: 0,
+      end: 2.2,
+      playable: true,
+      app_url: "https://lingochunk.example/submissions/a/listen?sentence=7",
+    });
+    expect(asked[0]).toContain("language=de");
+    expect(JSON.stringify(result)).not.toContain("api.internal");
+  });
+
+  it("never offers sound for a YouTube phrase: it links to the moment instead", async () => {
+    routes["/sentences/search"] = () => json({ hits: [hit("y", 2, "Hallo zusammen", youtube)] });
+    const result = await call("play_phrases", { find: "hallo zusammen" });
+    expect(phrasesOf(result)[0]).toMatchObject({
+      playable: false,
+      credit: youtube.text,
+      watch_url: "https://youtu.be/abc?t=4",
+    });
+    expect(textOf(result)).toContain("https://youtu.be/abc?t=4");
+  });
+
+  it("shows exact lines in the order asked, with the transcript's own words", async () => {
+    routes["/transcript"] = (url) =>
+      json({
+        title: "Ep",
+        learning_language: "de",
+        credit: null,
+        sentences: [
+          { position: Number(url.searchParams.get("from_sentence")), text: "Satz " + url.searchParams.get("from_sentence"), start: 1, end: 2 },
+        ],
+      });
+    const result = await call("play_phrases", {
+      lines: [
+        { submission_id: "a", position: 9 },
+        { submission_id: "a", position: 3 },
+      ],
+    });
+    expect(phrasesOf(result).map((p) => p.text)).toEqual(["Satz 9", "Satz 3"]);
+  });
+
+  it("says so when nothing matches or nothing was asked for", async () => {
+    routes["/sentences/search"] = () => json({ hits: [] });
+    expect(textOf(await call("play_phrases", { find: "xyz" }))).toMatch(/do not invent/);
+    expect((await call("play_phrases")).isError).toBe(true);
+  });
+
+  it("takes playable phrases first, one episode at a time, no line twice", () => {
+    const hits = [
+      hit("y", 1, "Y1", youtube),
+      hit("a", 1, "A1"),
+      hit("a", 2, "a1 "),
+      hit("a", 3, "A3"),
+      hit("b", 1, "B1"),
+    ] as any;
+    expect(pickHits(hits, 3).map((h) => h.text)).toEqual(["A1", "B1", "Y1"]);
+    expect(pickHits(hits, 9).map((h) => h.text)).toEqual(["A1", "B1", "Y1", "A3"]);
+  });
+});
+
+describe("get_phrase_audio", () => {
+  it("answers with the clip as data", async () => {
+    routes["/clip"] = () => new Response("sound", { headers: { "content-type": "audio/mp4" } });
+    const result = await call("get_phrase_audio", { submission_id: "a", start: 1, end: 3 });
+    expect(result.structuredContent).toEqual({
+      media_type: "audio/mp4",
+      data: Buffer.from("sound").toString("base64"),
+    });
+  });
+
+  it("passes the API's refusal on, and refuses a long or empty window", async () => {
+    routes["/clip"] = () =>
+      json({ detail: { code: "youtube_audio_not_served", message: "Stays in the player" } }, 403);
+    expect((await call("get_phrase_audio", { submission_id: "y", start: 1, end: 3 })).isError).toBe(true);
+    expect((await call("get_phrase_audio", { submission_id: "a", start: 1, end: 90 })).isError).toBe(true);
+    expect((await call("get_phrase_audio", { submission_id: "a", start: 3, end: 3 })).isError).toBe(true);
+  });
+});
+
+describe("the overview", () => {
+  const choicesOf = (r: CallToolResult) => (r.structuredContent as { choices: Choice[] }).choices;
+
+  it("reaches a client on connecting, with the essentials in the first 512 characters", async () => {
+    expect((await connect()).getInstructions()).toBe(SERVER_INSTRUCTIONS);
+    expect(SERVER_INSTRUCTIONS.slice(0, 512)).toMatch(/whats_possible[\s\S]*play_phrases/);
+  });
+
+  it("builds the menu from the user's own library", async () => {
+    routes["/library"] = () =>
+      json({
+        items: [
+          { title: "New York", learning_language: "en" },
+          { title: "Im Café", learning_language: "de" },
+          { title: "Der Zug", learning_language: "de" },
+        ],
+      });
+    const choices = choicesOf(await call("whats_possible"));
+    expect(choices).toHaveLength(5);
+    expect(choices[0]!.prompt).toContain("German");
+    expect(choices[1]!.line).toBe("Im Café");
+  });
+
+  it("sends an empty library to Discover, and still gives the guide without permission", async () => {
+    routes["/library"] = () => json({ items: [] });
+    expect(choicesOf(await call("whats_possible"))[0]!.url).toBe("https://lingochunk.example/discover");
+    routes["/library"] = () => json({ detail: "scope" }, 403);
+    const result = await call("whats_possible");
+    expect(result.isError).toBeFalsy();
+    expect(textOf(result)).toContain("What you can do with LingoChunk");
+  });
+});

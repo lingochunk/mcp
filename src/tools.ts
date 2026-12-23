@@ -10,6 +10,7 @@ import type {
 import { ApiError, type LingoChunkClient, type QueryValue } from "./client.js";
 import type { Config } from "./config.js";
 import { GUIDES, GUIDE_TOPICS, type GuideTopic } from "./generated/guides.js";
+import { CARD_META, registerPhrasePlayer, whatsPossible } from "./phrases.js";
 import {
   readTranscriptPage,
   type ApiTranscriptSlice,
@@ -642,6 +643,8 @@ export const TOOL_ANNOTATIONS: Readonly<Record<string, ToolAnnotations>> = {
   get_lesson_writer_brief: READ,
   // Guidance and dry runs: they store nothing
   whats_possible: READ,
+  play_phrases: READ,
+  get_phrase_audio: READ,
   get_authoring_guide: READ,
   validate_lesson: READ,
   resolve_audio: READ,
@@ -760,6 +763,9 @@ export function registerTools(
   client: LingoChunkClient,
   config: Config,
   mode: ToolMode = "local",
+  /** Where the user opens the app; not config.baseUrl, which on the hosted
+   *  server is the API's address inside the network. */
+  origin: string = config.baseUrl,
 ): void {
   const local = mode === "local";
   server = withAnnotations(server);
@@ -1019,12 +1025,12 @@ export function registerTools(
         "pick (the full craft guides live behind get_authoring_guide). " +
         "Read-only; needs no scope.",
       inputSchema: {},
+      _meta: CARD_META,
     },
-    () =>
-      Promise.resolve({
-        content: [{ type: "text" as const, text: GUIDES.overview.body }],
-      }),
+    () => whatsPossible(client, origin),
   );
+
+  registerPhrasePlayer(server, client, origin, errorResult);
 
   server.registerTool(
     "get_authoring_guide",

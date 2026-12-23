@@ -7,6 +7,7 @@ import { LingoChunkClient } from "./client.js";
 import { startHttpServer } from "./http.js";
 import { registerTools } from "./tools.js";
 import { registerPrompts } from "./prompts.js";
+import { SERVER_INSTRUCTIONS } from "./phrases.js";
 
 // Single source of truth for the version: the package manifest. A hardcoded
 // copy here once drifted (the server reported 0.2.1 while npm shipped 0.3.0),
@@ -43,7 +44,10 @@ async function main(): Promise<void> {
   const config = loadConfig();
   const client = new LingoChunkClient(config);
 
-  const server = new McpServer({ name: "lingochunk", version: VERSION });
+  const server = new McpServer(
+    { name: "lingochunk", version: VERSION },
+    { instructions: SERVER_INSTRUCTIONS },
+  );
   registerTools(server, client, config);
   registerPrompts(server);
 

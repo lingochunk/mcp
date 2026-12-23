@@ -48,6 +48,7 @@ function fakeServer(): { server: McpServer; tools: Map<string, Registered> } {
         annotations: config.annotations,
       });
     },
+    registerResource() {},
   } as unknown as McpServer;
   return { server, tools };
 }
@@ -150,7 +151,7 @@ function textOf(result: CallToolResult): string {
 }
 
 describe("tool registration", () => {
-  it("registers all forty-six tools", () => {
+  it("registers all forty-eight tools", () => {
     expect([...tools.keys()].sort()).toEqual(
       [
         "add_card",
@@ -172,6 +173,7 @@ describe("tool registration", () => {
         "get_lesson_translation_source",
         "get_lesson_view_url",
         "get_lesson_writer_brief",
+        "get_phrase_audio",
         "get_study_stats",
         "get_submission_status",
         "get_transcript",
@@ -186,6 +188,7 @@ describe("tool registration", () => {
         "list_library",
         "lookup_word",
         "plan_lesson_path",
+        "play_phrases",
         "put_language_translations",
         "put_lesson_path_translation",
         "put_lesson_section_translation",
@@ -311,7 +314,7 @@ describe("renamed lesson-path tools", () => {
 });
 
 describe("whats_possible", () => {
-  it("returns the overview menu without any fetch", async () => {
+  it("returns the overview menu, also when the library cannot be read", async () => {
     const result = await call("whats_possible", {});
     expect(result.isError).toBeFalsy();
     const text = textOf(result);

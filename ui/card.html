@@ -1,0 +1,327 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LingoChunk</title>
+<style>
+  :root {
+    color-scheme: light;
+    --panel: #ffffff; --ink: #0b1633; --ink-2: #5a6478; --edge: #e1e7f0;
+    --accent: #0066e8; --accent-hover: #0a51b8; --accent-ink: #0a51b8;
+    --soft: #e3edfd; --soft-hover: #c8ddfa;
+  }
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --panel: #182439; --ink: #edf3fc; --ink-2: #afbed2; --edge: #334157;
+    --accent: #0066e8; --accent-hover: #0052be; --accent-ink: #8fbbff;
+    --soft: #1e3a6e; --soft-hover: #2a4a73;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: transparent; color: var(--ink);
+    font: 16px/1.45 Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  main {
+    background: var(--panel); border: 1px solid var(--edge);
+    border-radius: 14px; overflow: hidden;
+  }
+  header { padding: 14px 16px 12px; }
+  h1 { font-size: 16px; line-height: 1.3; margin: 0; font-weight: 650; }
+  header p { margin: 2px 0 0; font-size: 14px; color: var(--ink-2); }
+  ul { list-style: none; margin: 0; padding: 0; }
+  li { border-top: 1px solid var(--edge); }
+  .phrase { display: flex; gap: 12px; padding: 14px 16px; }
+  .play {
+    flex: none; width: 48px; height: 48px; border: 0; border-radius: 50%;
+    background: var(--accent); color: #fff; cursor: pointer;
+    display: grid; place-items: center;
+  }
+  .play:hover { background: var(--accent-hover); }
+  .play[aria-busy="true"] { opacity: .65; cursor: progress; }
+  .play svg { width: 22px; height: 22px; fill: currentColor; }
+  .words { min-width: 0; flex: 1; overflow-wrap: anywhere; }
+  .text { font-size: 18px; line-height: 1.35; margin: 0; }
+  .translation { margin: 2px 0 0; color: var(--ink-2); font-size: 15px; }
+  .source { margin: 6px 0 0; font-size: 13px; color: var(--ink-2); }
+  .links { display: flex; flex-wrap: wrap; gap: 0 18px; margin-top: 2px; }
+  .link {
+    border: 0; background: none; padding: 0; min-height: 44px; cursor: pointer;
+    font: inherit; font-size: 14px; font-weight: 600; color: var(--accent-ink);
+  }
+  .link:hover { text-decoration: underline; }
+  .note { margin: 6px 0 0; font-size: 14px; }
+  .choice {
+    display: block; width: 100%; min-height: 56px; padding: 10px 16px; border: 0;
+    background: none; color: inherit; font: inherit; text-align: left; cursor: pointer;
+  }
+  .choice:hover { background: var(--soft); }
+  .choice b { display: block; font-weight: 650; }
+  .choice span { display: block; font-size: 14px; color: var(--ink-2); }
+  :focus-visible { outline: 3px solid var(--accent-ink); outline-offset: 2px; }
+  .choice:focus-visible { outline-offset: -3px; }
+</style>
+</head>
+<body>
+<main id="card" hidden></main>
+<script>
+"use strict";
+// One card, two views: phrases with a Play button, and the first-connect
+// menu. It speaks the MCP Apps wire (JSON-RPC over postMessage, spec
+// 2026-01-26) directly, so the page carries no library.
+(() => {
+  const card = document.getElementById("card");
+  const waiting = new Map();
+  let nextId = 1;
+  let host = {};
+
+  const post = (message) =>
+    window.parent.postMessage({ jsonrpc: "2.0", ...message }, "*");
+  const notify = (method, params = {}) => post({ method, params });
+  const request = (method, params = {}, timeoutMs = 45000) =>
+    new Promise((resolve, reject) => {
+      const id = nextId++;
+      const timer = setTimeout(() => {
+        waiting.delete(id);
+        reject(new Error("No answer. Click on it to try again."));
+      }, timeoutMs);
+      waiting.set(id, { resolve, reject, timer });
+      post({ id, method, params });
+    });
+
+  window.addEventListener("message", (event) => {
+    if (event.source !== window.parent) return;
+    const m = event.data;
+    if (!m || m.jsonrpc !== "2.0") return;
+    if (m.method === undefined) {
+      const w = waiting.get(m.id);
+      if (!w) return;
+      waiting.delete(m.id);
+      clearTimeout(w.timer);
+      if (m.error) w.reject(new Error(m.error.message || "It did not work."));
+      else w.resolve(m.result);
+    } else if (m.method === "ui/notifications/tool-result") {
+      draw(m.params);
+    } else if (m.method === "ui/notifications/host-context-changed") {
+      theme(m.params);
+    } else if (m.id !== undefined) {
+      if (m.method === "ui/resource-teardown") stop();
+      if (m.method === "ui/resource-teardown" || m.method === "ping") {
+        post({ id: m.id, result: {} });
+      } else {
+        post({ id: m.id, error: { code: -32601, message: "Method not found" } });
+      }
+    }
+  });
+
+  function theme(context) {
+    if (context && context.theme) document.documentElement.dataset.theme = context.theme;
+  }
+
+  function el(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  }
+
+  function heading(title, line) {
+    const header = el("header");
+    header.append(el("h1", "", title));
+    if (line) header.append(el("p", "", line));
+    return header;
+  }
+
+  function linkButton(label, onClick) {
+    const button = el("button", "link", label);
+    button.type = "button";
+    button.addEventListener("click", onClick);
+    return button;
+  }
+
+  const open = (url) => request("ui/open-link", { url }).catch(() => {});
+  const say = (text) =>
+    request("ui/message", { role: "user", content: [{ type: "text", text }] }).catch(() => {});
+
+  // --- Playing: one sound at a time, each clip fetched once -----------------
+  const PLAY = "M8 5.1v13.8c0 .8.9 1.3 1.6.8l10.3-6.9c.6-.4.6-1.2 0-1.6L9.6 4.3C8.9 3.8 8 4.3 8 5.1z";
+  const PAUSE = "M7 5h3.6v14H7zM13.4 5H17v14h-3.6z";
+  // Safari lets a page start sound only inside the click itself, and the clip
+  // arrives after it. A silent moment played in the first click opens the
+  // player for the real sound that follows.
+  const SILENCE = "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=";
+  const audio = new Audio();
+  let unlocked = false;
+  let current = null;
+  const sounding = () => Boolean(current && current.src && audio.src === current.src);
+
+  function icon(path) {
+    const ns = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("aria-hidden", "true");
+    const shape = document.createElementNS(ns, "path");
+    shape.setAttribute("d", path);
+    svg.append(shape);
+    return svg;
+  }
+
+  function face(row, playing) {
+    row.button.replaceChildren(icon(playing ? PAUSE : PLAY));
+    row.button.setAttribute("aria-label", `${playing ? "Pause" : "Play"}: ${row.phrase.text}`);
+  }
+
+  function stop() {
+    audio.pause();
+    // The "pause" event comes later, when another phrase may be the current one.
+    if (current) face(current, false);
+  }
+
+  audio.addEventListener("play", () => sounding() && face(current, true));
+  audio.addEventListener("pause", () => sounding() && face(current, false));
+  audio.addEventListener("ended", () => sounding() && face(current, false));
+
+  function fail(row, message) {
+    row.note.textContent = message;
+    row.note.hidden = false;
+  }
+
+  async function clip(row) {
+    if (row.src) return row.src;
+    const { submission_id, start, end } = row.phrase;
+    const result = await request("tools/call", {
+      name: "get_phrase_audio",
+      arguments: { submission_id, start, end },
+    });
+    const sound = result && result.structuredContent;
+    if (!sound || !sound.data || result.isError) {
+      const said = result && (result.content || []).find((c) => c.type === "text");
+      throw new Error(said ? said.text : "This phrase has no sound.");
+    }
+    row.src = `data:${sound.media_type};base64,${sound.data}`;
+    return row.src;
+  }
+
+  async function toggle(row) {
+    if (row.button.getAttribute("aria-busy") === "true") return;
+    if (current === row && !audio.paused) return stop();
+    stop();
+    if (!unlocked) {
+      unlocked = true;
+      audio.src = SILENCE;
+      audio.play().catch(() => {});
+    }
+    row.note.hidden = true;
+    row.button.setAttribute("aria-busy", "true");
+    current = row;
+    try {
+      const src = await clip(row);
+      if (current !== row) return;
+      if (audio.src !== src) audio.src = src;
+      audio.currentTime = 0;
+      await audio.play();
+      // The chat then knows which phrase "that one" is.
+      request("ui/update-model-context", {
+        content: [{
+          type: "text",
+          text: `The user has just listened to: "${row.phrase.text}" ` +
+            `(${row.phrase.title}, submission ${row.phrase.submission_id}, ` +
+            `sentence ${row.phrase.position}).`,
+        }],
+      }).catch(() => {});
+    } catch (error) {
+      if (current === row) {
+        fail(row, error && error.name === "NotAllowedError"
+          ? "The sound is ready. Click on Play again."
+          : `The sound did not play. ${(error && error.message) || ""}`);
+      }
+    } finally {
+      row.button.removeAttribute("aria-busy");
+    }
+  }
+
+  // --- The two views -------------------------------------------------------
+  function drawPhrases(data) {
+    const nodes = [heading(data.title, data.line)];
+    const list = el("ul");
+    for (const phrase of data.phrases) {
+      const item = el("li", "phrase");
+      const words = el("div", "words");
+      const text = el("p", "text", phrase.text);
+      text.lang = phrase.lang || "";
+      words.append(text);
+      if (phrase.translation) words.append(el("p", "translation", phrase.translation));
+      words.append(el("p", "source", phrase.credit || phrase.title));
+      const row = { phrase, note: el("p", "note"), button: el("button", "play") };
+      row.note.hidden = true;
+      row.note.setAttribute("role", "status");
+      if (phrase.playable) {
+        row.button.type = "button";
+        row.button.addEventListener("click", () => toggle(row));
+        face(row, false);
+        item.append(row.button);
+      }
+      const links = el("div", "links");
+      if (!phrase.playable && phrase.watch_url) {
+        links.append(linkButton("Watch on YouTube", () => open(phrase.watch_url)));
+      }
+      links.append(
+        linkButton("Explain this", () => say(`Explain this phrase to me: "${phrase.text}"`)),
+        linkButton("Open in LingoChunk", () => open(phrase.app_url)),
+      );
+      words.append(row.note, links);
+      item.append(words);
+      list.append(item);
+    }
+    nodes.push(list);
+    card.replaceChildren(...nodes);
+  }
+
+  function drawStart(data) {
+    const list = el("ul");
+    for (const choice of data.choices) {
+      const item = el("li");
+      const button = el("button", "choice");
+      button.type = "button";
+      button.append(el("b", "", choice.title), el("span", "", choice.line));
+      button.addEventListener("click", () =>
+        choice.url ? open(choice.url) : say(choice.prompt));
+      item.append(button);
+      list.append(item);
+    }
+    card.replaceChildren(heading(data.title, data.line), list);
+  }
+
+  function draw(result) {
+    const data = result && result.structuredContent;
+    if (!data) return;
+    if (data.view === "phrases" && data.phrases.length) drawPhrases(data);
+    else if (data.view === "start") drawStart(data);
+    else return;
+    card.hidden = false;
+    measure();
+  }
+
+  // --- Size and handshake --------------------------------------------------
+  let lastHeight = 0;
+  function measure() {
+    const height = Math.ceil(document.documentElement.getBoundingClientRect().height);
+    if (height === lastHeight) return;
+    lastHeight = height;
+    notify("ui/notifications/size-changed", { width: window.innerWidth, height });
+  }
+
+  request("ui/initialize", {
+    protocolVersion: "2026-01-26",
+    appInfo: { name: "LingoChunk", version: "1" },
+    appCapabilities: { availableDisplayModes: ["inline"] },
+  }).then((result) => {
+    host = result || host;
+    theme(host.hostContext);
+    notify("ui/notifications/initialized");
+    new ResizeObserver(measure).observe(document.documentElement);
+  }).catch(() => {});
+})();
+</script>
+</body>
+</html>

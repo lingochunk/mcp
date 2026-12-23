@@ -16,7 +16,7 @@
   },
   "scripts": {
     "build": "npm run generate && tsc",
-    "generate": "node --experimental-strip-types scripts/generate-guides.ts",
+    "generate": "node --experimental-strip-types scripts/generate-guides.ts && node --experimental-strip-types scripts/generate-card.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "start": "node dist/index.js",
