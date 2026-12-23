@@ -36,6 +36,9 @@ export const SERVER_INSTRUCTIONS =
   "Before writing a lesson, cards or notes, call get_authoring_guide.";
 
 const YOUTUBE_ONLY = "youtube_embed_only";
+/** YouTube's own player, the privacy-enhanced one: the only outside address
+ *  the card ever shows. */
+const YOUTUBE_PLAYER = "https://www.youtube-nocookie.com";
 /** A little air around a sentence, so its first and last sounds are whole. */
 const PAD_BEFORE = 0.1;
 const PAD_AFTER = 0.2;
@@ -99,6 +102,9 @@ export interface Phrase {
   /** Where the credit links: the moment, else the video, else the creator. */
   credit_url: string | null;
   watch_url: string | null;
+  /** The moment for YouTube's visible player on the card, in whole seconds
+   *  as that player takes them. */
+  video: { id: string; start: number; end: number } | null;
   app_url: string;
 }
 
@@ -115,6 +121,24 @@ function webUrl(url: string | null | undefined): string | null {
   return url && /^https?:\/\//i.test(url) ? url : null;
 }
 
+/** The video a YouTube link points at; null for any other link. */
+function youtubeId(url: string | null): string | null {
+  let link: URL;
+  try {
+    link = new URL(url ?? "");
+  } catch {
+    return null;
+  }
+  const host = link.hostname.replace(/^(www|m)\./, "");
+  const id =
+    host === "youtu.be"
+      ? link.pathname.slice(1)
+      : host === "youtube.com" && link.pathname === "/watch"
+        ? link.searchParams.get("v")
+        : null;
+  return id && /^[\w-]{11}$/.test(id) ? id : null;
+}
+
 const fromYoutube = (hit: SearchHit): boolean =>
   hit.credit?.playback === YOUTUBE_ONLY || Boolean(hit.source_url);
 
@@ -126,6 +150,8 @@ function toPhrase(hit: SearchHit, origin: string): Phrase {
   const start = Math.max(0, hit.start - Math.min(PAD_BEFORE, room / 3));
   const end = hit.end + Math.min(PAD_AFTER, room / 2);
   const videoUrl = hit.credit?.moment?.url ?? hit.credit?.video_url;
+  const watchUrl = youtube ? (webUrl(hit.source_url) ?? webUrl(videoUrl)) : null;
+  const videoId = youtubeId(watchUrl);
   return {
     submission_id: hit.submission.id,
     position: hit.position,
@@ -139,7 +165,10 @@ function toPhrase(hit: SearchHit, origin: string): Phrase {
       !youtube && !hit.unverified && hit.end - hit.start <= MAX_CLIP_SECONDS,
     credit: hit.credit?.text ?? null,
     credit_url: webUrl(videoUrl ?? hit.credit?.creator_url),
-    watch_url: youtube ? (webUrl(hit.source_url) ?? webUrl(videoUrl)) : null,
+    watch_url: watchUrl,
+    video: videoId
+      ? { id: videoId, start: Math.floor(start), end: Math.ceil(end) }
+      : null,
     app_url:
       `${origin}/submissions/${encodeURIComponent(hit.submission.id)}` +
       `/listen?sentence=${hit.position}`,
@@ -257,15 +286,19 @@ function phrasesText(phrases: Phrase[]): string {
       `sentence ${p.position}) ${link}`
     );
   });
-  const playable = phrases.filter((p) => p.playable).length;
+  const playable = phrases.filter((p) => p.playable || p.video).length;
   const buttons =
-    playable === phrases.length
+    (playable === phrases.length
       ? "with a Play button each"
       : playable === 0
-        ? "WITHOUT a Play button: they play only on YouTube or in LingoChunk, " +
-          "through the links on the card"
+        ? "WITHOUT a Play button: they play only in LingoChunk or at their " +
+          "source, through the links on the card"
         : `with a Play button on ${playable} of ${phrases.length}; the others ` +
-          "play only on YouTube or in LingoChunk, through the links on the card";
+          "play only in LingoChunk or at their source, through the links on the card") +
+    (phrases.some((p) => p.video)
+      ? " (a YouTube phrase plays in YouTube's own player on the card; some " +
+        "chats, Claude among them, may show only its Watch on YouTube link)"
+      : "");
   return (
     lines.join("\n") +
     "\n\nIn ChatGPT, Claude and other clients that draw cards the user now " +
@@ -317,9 +350,11 @@ export function registerPhrasePlayer(
           uri: CARD_URI,
           mimeType: CARD_MIME,
           text: CARD_HTML,
-          // No outside address at all: the sound arrives as data through
-          // get_phrase_audio, so the strictest policy is enough.
-          _meta: { ui: { prefersBorder: false } },
+          // Sound arrives as data through get_phrase_audio, so the one
+          // outside address is YouTube's player, in a frame of its own.
+          _meta: {
+            ui: { prefersBorder: false, csp: { frameDomains: [YOUTUBE_PLAYER] } },
+          },
         },
       ],
     }),

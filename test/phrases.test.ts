@@ -91,7 +91,10 @@ describe("the card", () => {
   it("is served as an MCP Apps page that reaches no outside address", async () => {
     const { contents } = await (await connect()).readResource({ uri: CARD_URI });
     expect(contents[0]!.mimeType).toBe("text/html;profile=mcp-app");
-    expect(contents[0]!._meta).toEqual({ ui: { prefersBorder: false } });
+    // YouTube's own player is the one exception, in a frame of its own.
+    expect(contents[0]!._meta).toEqual({
+      ui: { prefersBorder: false, csp: { frameDomains: ["https://www.youtube-nocookie.com"] } },
+    });
     expect(CARD_HTML).not.toMatch(/(src|href)="https?:|fetch\(|innerHTML/);
   });
 
@@ -159,6 +162,39 @@ describe("play_phrases", () => {
       watch_url: "https://youtu.be/abc?t=4",
     });
     expect(textOf(result)).toContain("https://youtu.be/abc?t=4");
+  });
+
+  it("gives the card a YouTube phrase's own moment, for YouTube's visible player", async () => {
+    const at = (url: string) => ({ ...youtube, video_url: null, moment: { url } });
+    const videoOf = async (url: string) => {
+      routes["/sentences/search"] = () => json({ hits: [hit("y", 2, "Hallo zusammen", at(url))] });
+      const result = await call("play_phrases", { find: "hallo zusammen" });
+      return { ...phrasesOf(result)[0]!, said: textOf(result) };
+    };
+    const phrase = await videoOf("https://www.youtube.com/watch?v=M7lc1UVf-VE&t=4s");
+    expect(phrase.video).toEqual({ id: "M7lc1UVf-VE", start: 0, end: 3 });
+    // Our own sound stays off for it, whatever the card can show.
+    expect(phrase.playable).toBe(false);
+    expect(phrase.said).toContain("YouTube's own player");
+    expect((await videoOf("https://youtu.be/M7lc1UVf-VE")).video).toEqual(phrase.video);
+    for (const url of [
+      "https://www.youtube.com/watch?v=short",
+      "https://youtu.be/M7lc1UVf-VE/../../x",
+      "https://youtube.com.evil.example/watch?v=M7lc1UVf-VE",
+      "https://evil.example/watch?v=M7lc1UVf-VE",
+      "javascript:alert(1)",
+    ]) {
+      expect((await videoOf(url)).video, url).toBeNull();
+    }
+  });
+
+  it("gives hosted sound no video", async () => {
+    routes["/sentences/search"] = () => json({ hits: [hit("a", 1, "Guten Tag")] });
+    routes["/transcript"] = () => json(hosted(1));
+    expect(phrasesOf(await call("play_phrases", { find: "guten tag" }))[0]).toMatchObject({
+      playable: true,
+      video: null,
+    });
   });
 
   it("asks the transcript about a hit without credit: the learner's own pasted video has no Play", async () => {
