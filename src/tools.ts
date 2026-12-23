@@ -955,7 +955,9 @@ export function registerTools(
         (local
           ? "Use for streaming; for a durable snippet to embed in a lesson, " +
             "use get_audio_clip instead."
-          : "Use it for streaming or to give the user a link they can play.") +
+          : "Use it for streaming, exactly as given.") +
+        " To give the user something to click, use app_url: many chats add " +
+        "to a link's address, and a signed one then fails." +
         " Not for a YouTube episode (its sentences carry source_url, or its " +
         "credit.playback is youtube_embed_only): it plays only in YouTube's " +
         "own player, so the API refuses it.",
@@ -964,7 +966,10 @@ export function registerTools(
       },
     },
     async ({ submission_id }) =>
-      runJson(() => client.getAudioUrl(submission_id)),
+      runJson(async () => ({
+        ...((await client.getAudioUrl(submission_id)) as object),
+        app_url: `${origin}/submissions/${encodeURIComponent(submission_id)}`,
+      })),
   );
 
   server.registerTool(

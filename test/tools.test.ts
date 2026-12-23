@@ -401,8 +401,13 @@ describe("happy paths", () => {
 
   it("get_audio_url hits /audio-url", async () => {
     mockFetch(jsonResponse({ url: "https://r2/x", expires_in: 3600 }));
-    await call("get_audio_url", { submission_id: "abc" });
+    const result = await call("get_audio_url", { submission_id: "abc" });
     expect(lastUrl).toContain("/api/v1/submissions/abc/audio-url");
+    // A chat adds to a link it shows, which breaks a signed address, so the
+    // answer also carries the app's own link for a person to open.
+    const text = JSON.stringify(result);
+    expect(text).toContain("https://r2/x");
+    expect(text).toContain("/submissions/abc");
   });
 
   it("search_examples hits /sentences/search", async () => {

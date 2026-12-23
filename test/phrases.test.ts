@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -92,6 +93,16 @@ describe("the card", () => {
     expect(contents[0]!.mimeType).toBe("text/html;profile=mcp-app");
     expect(contents[0]!._meta).toEqual({ ui: { prefersBorder: false } });
     expect(CARD_HTML).not.toMatch(/(src|href)="https?:|fetch\(|innerHTML/);
+  });
+
+  it("plays without a media address, which a chat's frame may forbid", () => {
+    expect(CARD_HTML).toContain("decodeAudioData");
+    expect(CARD_HTML).not.toMatch(/new Audio\(|<audio[ >]|createObjectURL|data:audio/);
+  });
+
+  it("has an address that changes with it, as clients keep a card by its address", () => {
+    const hash = createHash("sha256").update(CARD_HTML).digest("hex").slice(0, 8);
+    expect(CARD_URI).toBe(`ui://lingochunk/card-${hash}.html`);
   });
 
   it("is named by both tools that draw it, and the sound tool is for the card only", async () => {

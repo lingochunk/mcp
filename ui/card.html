@@ -106,7 +106,10 @@
     } else if (m.method === "ui/notifications/host-context-changed") {
       theme(m.params);
     } else if (m.id !== undefined) {
-      if (m.method === "ui/resource-teardown") stop();
+      if (m.method === "ui/resource-teardown") {
+        current = null;
+        stop();
+      }
       if (m.method === "ui/resource-teardown" || m.method === "ping") {
         post({ id: m.id, result: {} });
       } else {
@@ -177,14 +180,30 @@
   // --- Playing: one sound at a time, each clip fetched once -----------------
   const PLAY = "M8 5.1v13.8c0 .8.9 1.3 1.6.8l10.3-6.9c.6-.4.6-1.2 0-1.6L9.6 4.3C8.9 3.8 8 4.3 8 5.1z";
   const PAUSE = "M7 5h3.6v14H7zM13.4 5H17v14h-3.6z";
-  // Safari lets a page start sound only inside the click itself, and the clip
-  // arrives after it. A silent moment played in the first click opens the
-  // player for the real sound that follows.
-  const SILENCE = "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=";
-  const audio = new Audio();
-  let unlocked = false;
+  // Web Audio, not a media element: a chat's frame may forbid every media
+  // address, data: included, and decoded samples have no address to forbid.
+  // The context is opened inside the click, because the clip arrives after it
+  // and a browser lets a page start sound only from a click.
+  let speaker = null;
+  let playing = null;
   let current = null;
-  const sounding = () => Boolean(current && current.src && audio.src === current.src);
+
+  function openSpeaker() {
+    if (!speaker) {
+      // An iPhone on silent would otherwise mute Web Audio, unlike a video.
+      try { navigator.audioSession.type = "playback"; } catch { /* not there */ }
+      speaker = new AudioContext();
+    }
+    speaker.resume().catch(() => {});
+  }
+
+  // resume() may stay unanswered for ever when the browser says no.
+  async function speakerRuns() {
+    for (let i = 0; i < 20 && speaker.state !== "running"; i++) {
+      await new Promise((done) => setTimeout(done, 50));
+    }
+    return speaker.state === "running";
+  }
 
   function icon(path) {
     const ns = "http://www.w3.org/2000/svg";
@@ -197,55 +216,62 @@
     return svg;
   }
 
-  function face(row, playing) {
-    row.button.replaceChildren(icon(playing ? PAUSE : PLAY));
-    row.button.setAttribute("aria-label", `${playing ? "Pause" : "Play"}: ${row.phrase.text}`);
+  function face(row, isPlaying) {
+    row.button.replaceChildren(icon(isPlaying ? PAUSE : PLAY));
+    row.button.setAttribute("aria-label", `${isPlaying ? "Pause" : "Play"}: ${row.phrase.text}`);
   }
 
   function stop() {
-    audio.pause();
-    // The "pause" event comes later, when another phrase may be the current one.
-    if (current) face(current, false);
+    if (!playing) return;
+    const { source, row } = playing;
+    playing = null;
+    source.stop();
+    face(row, false);
   }
 
-  audio.addEventListener("play", () => sounding() && face(current, true));
-  audio.addEventListener("pause", () => sounding() && face(current, false));
-  audio.addEventListener("ended", () => sounding() && face(current, false));
+  function begin(row, sound) {
+    const source = speaker.createBufferSource();
+    source.buffer = sound;
+    source.connect(speaker.destination);
+    source.onended = () => {
+      if (playing && playing.source === source) stop();
+    };
+    playing = { source, row };
+    source.start();
+    face(row, true);
+  }
 
   async function clip(row) {
-    if (row.src) return row.src;
+    if (row.sound) return row.sound;
     const { submission_id, start, end } = row.phrase;
     const result = await request("tools/call", {
       name: "get_phrase_audio",
       arguments: { submission_id, start, end },
     });
-    const sound = result && result.structuredContent;
-    if (!sound || !sound.data || result.isError) {
+    const sent = result && result.structuredContent;
+    if (!sent || !sent.data || result.isError) {
       const said = result && (result.content || []).find((c) => c.type === "text");
       throw Object.assign(new Error(said ? said.text : "This phrase has no sound."), { said: true });
     }
-    row.src = `data:${sound.media_type};base64,${sound.data}`;
-    return row.src;
+    const bytes = Uint8Array.from(atob(sent.data), (c) => c.charCodeAt(0));
+    row.sound = await speaker.decodeAudioData(bytes.buffer);
+    return row.sound;
   }
 
   async function toggle(row) {
     if (row.button.getAttribute("aria-busy") === "true") return;
-    if (current === row && !audio.paused) return stop();
+    if (playing && playing.row === row) return stop();
     stop();
-    if (!unlocked) {
-      unlocked = true;
-      audio.src = SILENCE;
-      audio.play().catch(() => {});
-    }
     row.note.hidden = true;
     row.button.setAttribute("aria-busy", "true");
     current = row;
     try {
-      const src = await clip(row);
+      openSpeaker();
+      const sound = await clip(row);
+      const runs = await speakerRuns();
       if (current !== row) return;
-      if (audio.src !== src) audio.src = src;
-      audio.currentTime = 0;
-      await audio.play();
+      if (!runs) return tell(row.note, "The sound is ready. Click on Play again.");
+      begin(row, sound);
       // The chat then knows which phrase "that one" is.
       request("ui/update-model-context", {
         content: [{
@@ -255,9 +281,9 @@
       }).catch(() => {});
     } catch (error) {
       if (current === row) {
-        tell(row.note, error && error.name === "NotAllowedError"
-          ? "The sound is ready. Click on Play again."
-          : error && error.said ? error.message : "The sound did not play. Click on Play to try again.");
+        // The browser's own name for the fault, so that a report can say it.
+        tell(row.note, error && error.said ? error.message
+          : `The sound did not play. Click on Play to try again. (${(error && error.name) || "Error"})`);
       }
     } finally {
       row.button.removeAttribute("aria-busy");
