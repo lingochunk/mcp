@@ -193,6 +193,10 @@
       // An iPhone on silent would otherwise mute Web Audio, unlike a video.
       try { navigator.audioSession.type = "playback"; } catch { /* not there */ }
       speaker = new AudioContext();
+      // A call, say, can silence the page: the button then offers Play again.
+      speaker.onstatechange = () => {
+        if (speaker.state !== "running") stop();
+      };
     }
     speaker.resume().catch(() => {});
   }
