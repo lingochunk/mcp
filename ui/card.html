@@ -162,11 +162,11 @@
     request("ui/open-link", { url }).then(accepted)
       .catch(() => tell(note, `The link did not open. Copy it: ${url}`));
   };
-  // Words from an episode go into the chat short and on one line.
-  const quote = (text, max) => {
-    const line = String(text).replace(/\s+/g, " ").trim();
-    return `"${line.length > max ? `${line.slice(0, max - 1)}…` : line}"`;
-  };
+  // Which phrase, by number: its words were written by someone else, so they
+  // never go into a message that speaks as the user. The chat has them from
+  // the answer that drew this card.
+  const which = (row) => `phrase ${row.number} on the card (sentence ` +
+    `${row.phrase.position} of episode ${String(row.phrase.submission_id).slice(0, 8)})`;
   const say = (text, note) => {
     note.hidden = true;
     request("ui/message", { role: "user", content: [{ type: "text", text }] })
@@ -250,10 +250,7 @@
       request("ui/update-model-context", {
         content: [{
           type: "text",
-          text: `The user has just listened to: ${quote(row.phrase.text, 300)} ` +
-            `(${row.phrase.title ? `${quote(row.phrase.title, 120)}, ` : ""}` +
-            `submission ${row.phrase.submission_id}, ` +
-            `sentence ${row.phrase.position}).`,
+          text: `The user has just listened to ${which(row)}.`,
         }],
       }).catch(() => {});
     } catch (error) {
@@ -280,7 +277,7 @@
       if (phrase.translation) words.append(el("p", "translation", phrase.translation));
       const source = phrase.credit || phrase.title;
       if (source) words.append(el("p", "source", source));
-      const row = { phrase, note: noteLine(), button: el("button", "play") };
+      const row = { phrase, number: list.children.length + 1, note: noteLine(), button: el("button", "play") };
       if (phrase.playable) {
         row.button.type = "button";
         row.button.addEventListener("click", () => toggle(row));
@@ -294,7 +291,7 @@
         links.append(linkButton("See the source", () => open(phrase.credit_url, row.note)));
       }
       links.append(
-        linkButton("Explain this", () => say(`Explain this phrase to me: ${quote(phrase.text, 300)}`, row.note)),
+        linkButton("Explain this", () => say(`Explain ${which(row)} to me.`, row.note)),
         linkButton("Open in LingoChunk", () => open(phrase.app_url, row.note)),
       );
       words.append(row.note, links);

@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
-import { ApiError, type LingoChunkClient } from "./client.js";
+import { ApiError, ClipTooLargeError, type LingoChunkClient } from "./client.js";
 import { CARD_HTML } from "./generated/card.js";
 import { GUIDES } from "./generated/guides.js";
 
@@ -35,6 +35,9 @@ const YOUTUBE_ONLY = "youtube_embed_only";
 const PAD_BEFORE = 0.1;
 const PAD_AFTER = 0.2;
 const MAX_CLIP_SECONDS = 60;
+/** A minute of ordinary compressed sound is 1 to 2 MB. The hosted server
+ *  holds a clip in memory for each caller, so it takes no more than this. */
+const MAX_PHRASE_BYTES = 3 * 1024 * 1024;
 
 interface Credit {
   text: string;
@@ -96,9 +99,7 @@ export interface Phrase {
 
 const seconds = (value: number): number => Math.round(value * 100) / 100;
 
-/** A title or line from someone's episode, before it goes into words said in
- *  the chat: one line, and short, so that a long text cannot pose as
- *  instructions of its own. */
+/** One line, and short: for a title or line shown beside other words. */
 export function brief(text: string, max = 120): string {
   const line = text.replace(/\s+/g, " ").trim();
   return line.length > max ? `${line.slice(0, max - 1).trimEnd()}…` : line;
@@ -237,12 +238,16 @@ async function readLines(
 function phrasesText(phrases: Phrase[]): string {
   const lines = phrases.map((p, i) => {
     const link = p.watch_url ?? p.app_url;
+    // Other people wrote these words. As JSON strings they stay inside their
+    // quotes and on their line, apart from the guidance below them.
+    const said = (text: string) => JSON.stringify(brief(text, 600));
     const source = p.credit
-      ? p.credit + (p.credit_url && p.credit_url !== link ? ` ${p.credit_url}` : "")
-      : p.title;
+      ? brief(p.credit, 200) +
+        (p.credit_url && p.credit_url !== link ? ` ${p.credit_url}` : "")
+      : p.title && said(p.title);
     return (
-      `${i + 1}. "${p.text}"` +
-      (p.translation ? ` = ${p.translation}` : "") +
+      `${i + 1}. ${said(p.text)}` +
+      (p.translation ? ` = ${said(p.translation)}` : "") +
       ` (${source ? `${source}; ` : ""}submission ${p.submission_id}, ` +
       `sentence ${p.position}) ${link}`
     );
@@ -269,6 +274,9 @@ function phrasesText(phrases: Phrase[]): string {
 /** Why a phrase did not play, for the learner: the card shows it under the
  *  phrase, so it holds no status, code or server text. */
 function soundProblem(err: unknown): string {
+  if (err instanceof ClipTooLargeError) {
+    return "This phrase cannot play here. Open it in LingoChunk.";
+  }
   if (err instanceof ApiError) {
     if (err.status === 429) {
       const minutes = Math.ceil((err.retryAfter ?? 3600) / 60);
@@ -361,10 +369,10 @@ export function registerPhrasePlayer(
       _meta: CARD_META,
     },
     async ({ find, language, lines, limit }) => {
+      if (!find && !lines) {
+        return errorResult(new Error("play_phrases needs 'find' or 'lines'."));
+      }
       try {
-        if (!find && !lines) {
-          throw new Error("play_phrases needs 'find' or 'lines'.");
-        }
         const hits = lines
           ? await readLines(client, lines)
           : await findPhrases(client, find!, language, limit ?? 3);
@@ -398,7 +406,13 @@ export function registerPhrasePlayer(
           },
         };
       } catch (err) {
-        return errorResult(err);
+        // A network failure names the address it tried, which on the hosted
+        // server is an internal one.
+        return errorResult(
+          err instanceof ApiError
+            ? err
+            : new Error("LingoChunk is not reachable right now. Try again in a minute."),
+        );
       }
     },
   );
@@ -430,7 +444,12 @@ export function registerPhrasePlayer(
         };
       }
       try {
-        const clip = await client.getAudioClip(submission_id, start, end);
+        const clip = await client.getAudioClip(
+          submission_id,
+          start,
+          end,
+          MAX_PHRASE_BYTES,
+        );
         return {
           content: [{ type: "text", text: "Sound sent to the card." }],
           structuredContent: {
@@ -455,7 +474,9 @@ interface LibraryItem {
 export interface Choice {
   title: string;
   line: string;
-  /** Said in the chat, as the user, when they click on it. */
+  /** Said in the chat, as the user, when they click on it. Never holds a
+   *  title or a line: other people write those, and here they would speak
+   *  with the user's voice. `line` is only shown. */
   prompt?: string;
   /** Opened instead, when the choice lives in the app. */
   url?: string;
@@ -500,7 +521,7 @@ export function startChoices(items: LibraryItem[] | null, origin: string): Choic
     {
       title: "Talk about an episode",
       line: latest ?? "The main idea, then the tricky phrases",
-      prompt: `Let's talk about ${latest ? `my episode "${latest}"` : "my newest episode"}. Start with the main idea, then the tricky phrases, and play them for me.`,
+      prompt: `Let's talk about my newest ${language}episode. Start with the main idea, then the tricky phrases, and play them for me.`,
     },
     {
       title: "Quiz me on my words",
@@ -510,7 +531,7 @@ export function startChoices(items: LibraryItem[] | null, origin: string): Choic
     {
       title: "Make flashcards",
       line: "From the useful phrases in an episode",
-      prompt: `Suggest five useful phrases from ${latest ? `"${latest}"` : "my newest episode"} for flashcards, and ask me before you add them.`,
+      prompt: `Suggest five useful phrases from my newest ${language}episode for flashcards, and ask me before you add them.`,
     },
     {
       title: "See how I am doing",
