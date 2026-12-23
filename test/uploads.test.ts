@@ -41,6 +41,7 @@ interface Seen {
 }
 let seen: Seen[];
 let source: () => Response | Promise<Response>;
+let finish: () => Response | Promise<Response>;
 let created: (body: Record<string, unknown>) => Response;
 let handlers: Map<string, { run: (a: object) => Promise<CallToolResult>; schema: z.ZodRawShape; meta?: object }>;
 let stderr: string;
@@ -68,6 +69,7 @@ beforeEach(() => {
   storageStatus = 200;
   stderr = "";
   source = () => audio();
+  finish = () => json({ ...OPEN, status: "received", submission_id: "sub1" });
   created = (body) =>
     json({
       ...OPEN,
@@ -83,7 +85,7 @@ beforeEach(() => {
       const body = init.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : undefined;
       seen.push({ url, body, init });
       if (!url.startsWith("https://api.test")) return source();
-      if (url.endsWith("/finish")) return json({ ...OPEN, status: "received", submission_id: "sub1" });
+      if (url.endsWith("/finish")) return finish();
       if (init.method === "POST") return created(body ?? {});
       return json({ ...OPEN, status: "waiting", problem: "Empty file" });
     }),
@@ -123,7 +125,7 @@ describe("start_upload by link", () => {
   it("gives a client that can run commands the command", async () => {
     const got = await call("start_upload", { native_language: "en", file_name: "it's mine.mp3", size_bytes: 5 });
     expect(got.curl).toBe(
-      `curl --fail-with-body -T 'it'\\''s mine.mp3' -H 'Content-Type: audio/mpeg' '${storageUrl}'`,
+      `curl --globoff --fail-with-body -T 'it'\\''s mine.mp3' -H 'Content-Type: audio/mpeg' '${storageUrl}'`,
     );
     expect(got.next).toContain("finish_upload");
     // The link stays the way out.
@@ -215,6 +217,28 @@ describe("a file the chat hands over", () => {
     expect(seen.some((s) => s.url.endsWith("/finish"))).toBe(false);
   });
 
+  it("whose finish fails is not lost: the assistant finishes it", async () => {
+    finish = () => Promise.reject(new TypeError("fetch failed"));
+    const got = await call("start_upload", attached());
+    expect(got.isError).toBeUndefined();
+    expect(got).toMatchObject({ upload_id: "u1", page_url: PAGE });
+    expect(got.next).toContain("finish_upload");
+    expect(got).not.toHaveProperty("put");
+  });
+
+  it("whose finish is slow is answered for while the client still listens", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      finish = () => new Promise(() => undefined);
+      const answered = call("start_upload", attached());
+      await vi.waitFor(() => expect(seen.some((s) => s.url.endsWith("/finish"))).toBe(true));
+      await vi.advanceTimersByTimeAsync(12_000);
+      expect((await answered).next).toContain("finish_upload");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("the server will not have is an error with its reason", async () => {
     created = () => json({ detail: "The file is too large.", code: "file_too_large" }, 413);
     const got = await call("start_upload", attached());
@@ -267,6 +291,6 @@ describe("the hosts files may come from", () => {
 
 it("curlFor sends every header the address asks for", () => {
   expect(curlFor({ url: "https://s.test/a?b=1&c=2", headers: { A: "1", B: "2" }, expires_in: 1 }, "x.mp3")).toBe(
-    "curl --fail-with-body -T 'x.mp3' -H 'A: 1' -H 'B: 2' 'https://s.test/a?b=1&c=2'",
+    "curl --globoff --fail-with-body -T 'x.mp3' -H 'A: 1' -H 'B: 2' 'https://s.test/a?b=1&c=2'",
   );
 });

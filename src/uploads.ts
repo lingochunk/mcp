@@ -30,6 +30,8 @@ export const DEFAULT_FILE_HOSTS: readonly string[] = ["*.oaiusercontent.com"];
 
 /** Clients give one tool call 60 s, and the upload is opened inside it too. */
 const CARRY_TIMEOUT_MS = 40_000;
+/** What is left of that for adding the stored file to the library. */
+const FINISH_WAIT_MS = 12_000;
 /** More than this does not reliably cross in that time; the link takes it. */
 export const MAX_CARRY_BYTES = 200 * 1024 * 1024;
 
@@ -156,14 +158,31 @@ async function sendOn(
   if (status < 200 || status >= 300) throw new Error(`storage answered ${status}`);
 }
 
-/** Take the chat's file all the way in. Answers the received upload, or an
- *  open one and why the file did not make it. */
+/** Add the stored file to the library, or answer undefined when that failed
+ *  or takes too long: the file is safe then, and finish_upload says the rest
+ *  (one upload makes one episode, so asking again is no second one). */
+async function finished(client: LingoChunkClient, id: string): Promise<Upload | undefined> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<undefined>((resolve) => {
+    timer = setTimeout(() => resolve(undefined), FINISH_WAIT_MS);
+  });
+  const done = client.finishUpload(id).catch(() => undefined);
+  try {
+    return await Promise.race([done, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Take the chat's file all the way in. Answers the received upload, an open
+ *  one and why the file did not make it, or one whose file only has to be
+ *  finished (`stored`). */
 async function carry(
   client: LingoChunkClient,
   file: ChatFile,
   options: CreateUploadBody,
   hosts: readonly string[],
-): Promise<{ upload: Upload; problem?: string }> {
+): Promise<{ upload: Upload; problem?: string; stored?: boolean }> {
   const signal = AbortSignal.timeout(CARRY_TIMEOUT_MS);
   let open: OpenFile;
   try {
@@ -192,20 +211,27 @@ async function carry(
     open.body.destroy();
     return { upload: linked, problem: "the file did not get through from the chat" };
   }
-  return { upload: await client.finishUpload(upload.upload_id) };
+  const received = await finished(client, upload.upload_id);
+  return received ? { upload: received } : { upload: linked, stored: true };
 }
 
 /** The one command that sends a file to its address. */
 export function curlFor(address: UploadAddress, fileName: string): string {
   const quote = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
   const headers = Object.entries(address.headers).map(([k, v]) => `-H ${quote(`${k}: ${v}`)}`);
-  return ["curl --fail-with-body -T", quote(fileName), ...headers, quote(address.url)].join(" ");
+  // --globoff: brackets in a file's name are its name, not a pattern.
+  return ["curl --globoff --fail-with-body -T", quote(fileName), ...headers, quote(address.url)].join(" ");
 }
 
 const AFTER_ARRIVAL =
   "The file is in and is being transcribed. Poll get_submission_status with " +
   "the submission_id, every 30 s or so, until 'ready'. If you are writing the " +
   "meanings yourself, then follow get_authoring_guide topic 'upload'.";
+
+const FINISH_IT =
+  "The file is stored, but adding it to the library did not answer in time. " +
+  "Call finish_upload with this upload_id; it says why if the file cannot be " +
+  "used. Do not start another upload for it.";
 
 const GIVE_LINK =
   "Give the user page_url as a link and ask them to choose the file there; " +
@@ -355,7 +381,8 @@ export function registerUploads(
         file?: ChatFile;
       } & CreateUploadBody;
       if (file && fileHosts) {
-        const { upload, problem } = await carry(client, file, options, fileHosts);
+        const { upload, problem, stored } = await carry(client, file, options, fileHosts);
+        if (stored) return answer(upload, { next: FINISH_IT });
         if (!problem) return answer(upload, { next: nextFor(upload) });
         return answer(upload, {
           next: `The attached file was not taken: ${problem}. ${GIVE_LINK}`,

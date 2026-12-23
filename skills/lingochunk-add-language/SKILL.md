@@ -283,8 +283,9 @@ Per sentence you may send `token_details`, an array the SAME length as
   token whose own `lemma` or `pos` in the source is wrong, and leave it out
   everywhere else. The vocabulary is grouped by lemma, so a wrong one makes a
   study word that does not exist. A verb with a separated prefix or particle
-  gets its whole form (`fing ... an` -> `anfangen` on "fing"); a name is `PROPN`
-  and makes no study word.
+  gets its whole form (`fing ... an` -> `anfangen` on both words; the second
+  one, tagged `ADP`, `ADV`, `PART` or `PRON`, then makes no word of its own). A
+  name is `PROPN` and makes no study word.
 
 Send the level and the gender only when you are confident: a wrong level or gender is worse than
 none, because anything you leave `null` is filled from LingoChunk's shared

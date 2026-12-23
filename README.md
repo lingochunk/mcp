@@ -25,7 +25,7 @@ required, everything happens by talking to an AI assistant.
 ## What it gives an agent
 
 Fifty-three tools (fifty-one on the hosted server, which cannot read or write
-files on your computer). Twenty-three read from your account; twenty-one write
+files on your computer). Twenty-five read from your account; twenty-four write
 to it, ten of them able to replace or delete something; four help you compose
 and store nothing: `whats_possible` answers "what can I do here?" with a
 short menu and an example prompt per area, `get_authoring_guide` serves the

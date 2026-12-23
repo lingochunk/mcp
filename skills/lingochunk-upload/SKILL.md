@@ -70,7 +70,9 @@ are. When you are not sure, leave the line, or play it with `play_phrases` and
 ask the user. An invented correction is worse than a mishearing: the user will
 hear one thing and read another.
 
-The answer has those lines' new `tokens`. Draft from these, not from what you
+The answer has those lines' new `tokens`. A corrected line has lost the
+transcriber's translation, which was of the misheard words, so it needs yours.
+Draft from these, not from what you
 read before. Correct first and draft second: once the meanings are committed the
 text is locked here.
 
@@ -87,8 +89,9 @@ With each batch send `token_details` where you are confident:
 - `cefr` and, for a noun, `gender`;
 - `lemma`, **only where the source's is wrong**. The analyser is right about 98
   times in 100; the rest are old or rare forms, words it took for another, and
-  verbs in two parts. For "fing ... an" the token "fing" gets `anfangen`. The
-  words a user learns are grouped by this form, so a wrong one makes a card for
+  verbs in two parts. For "fing ... an" both "fing" and "an" get `anfangen`,
+  and "an" keeps its `pos` (`ADP`), so it makes no word of its own. The words a
+  user learns are grouped by this form, so a wrong one makes a card for
   a word that does not exist;
 - `pos`, only where it is wrong. A name is `PROPN` and makes no study word.
 
