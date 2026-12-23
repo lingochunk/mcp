@@ -23,6 +23,9 @@ export interface HttpConfig {
   /** PUBLIC origin of the deployment, for URLs handed to clients (OAuth
    *  discovery). Distinct from baseUrl, which is the in-network upstream. */
   publicOrigin: string;
+  /** Where the API's short-lived video addresses point; null shows no video.
+   *  The phrase card's policy has to name it before a chat will load it. */
+  mediaOrigin: string | null;
 }
 
 const DEFAULT_HTTP_PORT = 8100;
@@ -37,6 +40,8 @@ const DEFAULT_HTTP_PORT = 8100;
  *   honoured as a fallback for PaaS conventions.
  * - LINGOCHUNK_PUBLIC_ORIGIN (optional) the origin clients see (default the
  *   production site); used to build OAuth discovery URLs in 401 responses.
+ * - LINGOCHUNK_MEDIA_ORIGIN (optional) the https origin of the media storage;
+ *   without it phrases play their sound only.
  */
 export function loadHttpConfig(env: NodeJS.ProcessEnv = process.env): HttpConfig {
   const baseUrl = validateBaseUrl(env.LINGOCHUNK_BASE_URL ?? DEFAULT_BASE_URL);
@@ -50,7 +55,20 @@ export function loadHttpConfig(env: NodeJS.ProcessEnv = process.env): HttpConfig
       `LINGOCHUNK_MCP_PORT must be an integer in 1-65535, got: ${rawPort}`,
     );
   }
-  return { baseUrl, port, publicOrigin };
+  const mediaOrigin = mediaOriginFrom(env.LINGOCHUNK_MEDIA_ORIGIN);
+  return { baseUrl, port, publicOrigin, mediaOrigin };
+}
+
+/** One exact https origin: a wildcard or a path would let the card load more
+ *  than the episodes' own videos. */
+function mediaOriginFrom(raw: string | undefined): string | null {
+  const value = raw?.trim();
+  if (!value) return null;
+  if (!/^https:\/\/[a-z0-9.-]+(:\d+)?$/i.test(value)) {
+    // The value names a storage account, so it stays out of the log.
+    throw new Error("LINGOCHUNK_MEDIA_ORIGIN must be one https origin, such as https://media.example");
+  }
+  return new URL(value).origin;
 }
 
 /** Normalise and validate an API origin, throwing a clear onboarding error. */

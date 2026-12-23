@@ -105,6 +105,8 @@ export interface Phrase {
   /** The moment for YouTube's visible player on the card, in whole seconds
    *  as that player takes them. */
   video: { id: string; start: number; end: number } | null;
+  /** The size of the episode's own video, when there is one to show. */
+  film: { width: number; height: number } | null;
   app_url: string;
 }
 
@@ -169,6 +171,7 @@ function toPhrase(hit: SearchHit, origin: string): Phrase {
     video: videoId
       ? { id: videoId, start: Math.floor(start), end: Math.ceil(end) }
       : null,
+    film: null,
     app_url:
       `${origin}/submissions/${encodeURIComponent(hit.submission.id)}` +
       `/listen?sentence=${hit.position}`,
@@ -268,6 +271,44 @@ async function readLines(
   return found.flat();
 }
 
+/** An episode's own video; null when it has none, or when the address is not
+ *  in the one place that the card may load from. Never for a YouTube episode:
+ *  the API refuses it, and the callers here do not ask. */
+async function ownVideo(
+  client: LingoChunkClient,
+  submissionId: string,
+  mediaOrigin: string | null,
+): Promise<{ url: string; width: number; height: number } | null> {
+  if (!mediaOrigin) return null;
+  const { url, width, height } = await client.getVideoUrl(submissionId);
+  // "blob:https://..." has the same origin, so the scheme counts too.
+  const address = new URL(url);
+  if (address.protocol !== "https:" || address.origin !== mediaOrigin) return null;
+  return { url, width: width || 16, height: height || 9 };
+}
+
+/** Mark the phrases whose episode has a video. The address itself is fetched
+ *  at the click, as it lasts only a short time. */
+async function markFilms(
+  client: LingoChunkClient,
+  phrases: Phrase[],
+  mediaOrigin: string | null,
+): Promise<void> {
+  const ids = new Set(phrases.filter((p) => p.playable).map((p) => p.submission_id));
+  await Promise.all(
+    [...ids].map(async (id) => {
+      // Without an answer the phrase still has its sound.
+      const film = await ownVideo(client, id, mediaOrigin).catch(() => null);
+      if (!film) return;
+      for (const p of phrases) {
+        if (p.playable && p.submission_id === id) {
+          p.film = { width: film.width, height: film.height };
+        }
+      }
+    }),
+  );
+}
+
 /** The answer in words, for the model and for a client that draws no card. */
 function phrasesText(phrases: Phrase[]): string {
   const lines = phrases.map((p, i) => {
@@ -338,6 +379,7 @@ export function registerPhrasePlayer(
   server: McpServer,
   client: LingoChunkClient,
   origin: string,
+  mediaOrigin: string | null,
   errorResult: ToError,
 ): void {
   server.registerResource(
@@ -350,10 +392,17 @@ export function registerPhrasePlayer(
           uri: CARD_URI,
           mimeType: CARD_MIME,
           text: CARD_HTML,
-          // Sound arrives as data through get_phrase_audio, so the one
-          // outside address is YouTube's player, in a frame of its own.
+          // Sound arrives as data through get_phrase_audio. The outside
+          // addresses are YouTube's player, in a frame of its own, and the
+          // one place where the episodes' own videos are stored.
           _meta: {
-            ui: { prefersBorder: false, csp: { frameDomains: [YOUTUBE_PLAYER] } },
+            ui: {
+              prefersBorder: false,
+              csp: {
+                frameDomains: [YOUTUBE_PLAYER],
+                ...(mediaOrigin ? { resourceDomains: [mediaOrigin] } : {}),
+              },
+            },
           },
         },
       ],
@@ -436,6 +485,7 @@ export function registerPhrasePlayer(
           };
         }
         const phrases = hits.map((hit) => toPhrase(hit, origin));
+        await markFilms(client, phrases, mediaOrigin);
         return {
           content: [{ type: "text", text: phrasesText(phrases) }],
           structuredContent: {
@@ -500,6 +550,33 @@ export function registerPhrasePlayer(
       } catch (err) {
         return { content: [{ type: "text", text: soundProblem(err) }], isError: true };
       }
+    },
+  );
+
+  server.registerTool(
+    "get_phrase_video",
+    {
+      title: "Get a phrase's video",
+      description:
+        "Used by the Play button on the phrase card. Never call it " +
+        "yourself: it answers with an address that only the card can show. " +
+        "Call play_phrases instead.",
+      inputSchema: { submission_id: z.string().min(1) },
+      _meta: {
+        ui: { visibility: ["app"] },
+        "openai/widgetAccessible": true,
+        "openai/visibility": "private",
+      },
+    },
+    async ({ submission_id }) => {
+      const film = await ownVideo(client, submission_id, mediaOrigin).catch(() => null);
+      // The card then plays the phrase's sound, so this is no fault to show.
+      return film
+        ? {
+            content: [{ type: "text", text: "Video sent to the card." }],
+            structuredContent: film,
+          }
+        : { content: [{ type: "text", text: "No video for this phrase." }], isError: true };
     },
   );
 }

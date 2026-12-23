@@ -726,6 +726,100 @@
         ]
       }
     },
+    "/api/v1/submissions/{submission_id}/video-url": {
+      "get": {
+        "tags": [
+          "public-v1"
+        ],
+        "summary": "Get Video Url",
+        "description": "Return a short-lived presigned URL to the episode's video.\n\n404 when the episode has no video, or none that is ready to play. A YouTube\nepisode's video plays only in YouTube's own player and is never returned.\n\n**Requires scope:** `content:read`",
+        "operationId": "get_video_url_api_v1_submissions__submission_id__video_url_get",
+        "parameters": [
+          {
+            "name": "submission_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Submission Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VideoUrlV1"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found or not accessible",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorV1"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid API token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorV1"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the scope this endpoint requires",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorV1"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limit exceeded. The `Retry-After` response header gives the number of seconds to wait.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorV1"
+                }
+              }
+            }
+          }
+        },
+        "x-required-scopes": [
+          "content:read"
+        ]
+      }
+    },
     "/api/v1/sentences/search": {
       "get": {
         "tags": [
@@ -6435,7 +6529,7 @@
           "label"
         ],
         "title": "CoachNoteBlock",
-        "description": "A teacher's spoken tip on a clip (a course teacher).\n\nThe teacher explains a hard line slowly in their own recording\n(``recording``, a window into another episode of the lesson's owner), and\n``listen_again`` then plays the speaker's real, fast version from the\nlesson's own source. ``label`` names the teacher (for example \"Coach\"); ``text``\nis the written tip in the ``ProseBlock`` mini-Markdown subset. The block is\nmaterial, never scored, and the export carries its words only (the\nrecording plays in the app). ``label`` is capped at 24 characters (as\nthe gap fill's ``authored_rung_label``) so a translated name still fits\nits tag on a 360px phone.\n\nNaming a recording shares all of it: a viewer of a published lesson can\nhear the whole teacher episode, not only the window (see\n``CoachRecording``), so keep one recording per tip source."
+        "description": "A teacher's spoken tip on a clip (LINGOCHUNK-641, Coach Dave's course).\n\nThe teacher explains a hard line slowly in their own recording\n(``recording``, a window into another episode of the lesson's owner), and\n``listen_again`` then plays the speaker's real, fast version from the\nlesson's own source. ``label`` names the teacher (\"Coach Dave\"); ``text``\nis the written tip in the ``ProseBlock`` mini-Markdown subset. The block is\nmaterial, never scored, and the export carries its words only (the\nrecording plays in the app). ``label`` is capped at 24 characters (as\nLINGOCHUNK-640's ``authored_rung_label``) so a translated name still fits\nits tag on a 360px phone.\n\nNaming a recording shares all of it: a viewer of a published lesson can\nhear the whole teacher episode, not only the window (see\n``CoachRecording``), so keep one recording per tip source."
       },
       "CoachRecording": {
         "properties": {
@@ -6466,7 +6560,7 @@
           "end"
         ],
         "title": "CoachRecording",
-        "description": "A [start, end) window into the TEACHER's own episode.\n\nThe teacher records their tip as an ordinary private episode of their own\n(so it has a transcript and word timings) and the coach note plays a\nwindow of it. It is NOT the lesson's source: the own-source bounds checks\n(``block_audio_slices``) leave it out, and the save routes check instead\nthat ``submission_id`` is an episode the LESSON'S OWNER owns and that the\nwindow lies inside it (``lesson_refs.collect_document_ref_errors``).\nViewers of a published lesson reach its audio only through the collection\nroute that re-checks the live document names it.\n\nThe window is what the lesson PLAYS, not an access boundary: the route\nserves the recording episode's whole audio (ruled 17 November 2026). So\nthe contract is one teacher recording per tip source: anyone who can open\na lesson that names a recording can hear ALL of that recording, and\ncontent that must stay separate goes in separate recordings."
+        "description": "A [start, end) window into the TEACHER's own episode (LINGOCHUNK-641).\n\nThe teacher records their tip as an ordinary private episode of their own\n(so it has a transcript and word timings) and the coach note plays a\nwindow of it. It is NOT the lesson's source: the own-source bounds checks\n(``block_audio_slices``) leave it out, and the save routes check instead\nthat ``submission_id`` is an episode the LESSON'S OWNER owns and that the\nwindow lies inside it (``lesson_refs.collect_document_ref_errors``).\nViewers of a published lesson reach its audio only through the collection\nroute that re-checks the live document names it.\n\nThe window is what the lesson PLAYS, not an access boundary: the route\nserves the recording episode's whole audio (ruled 17 November 2026). So\nthe contract is one teacher recording per tip source: anyone who can open\na lesson that names a recording can hear ALL of that recording, and\ncontent that must stay separate goes in separate recordings."
       },
       "CollectionListV1": {
         "properties": {
@@ -6619,7 +6713,7 @@
           "of"
         ],
         "title": "CourseDay",
-        "description": "Where a lesson sits in a course: day ``number`` of\n``of``. Its presence is what makes a lesson a course day; every lesson\nwithout it renders exactly as before."
+        "description": "Where a lesson sits in a course (LINGOCHUNK-646): day ``number`` of\n``of``. Its presence is what makes a lesson a course day; every lesson\nwithout it renders exactly as before."
       },
       "CourseListV1": {
         "properties": {
@@ -8157,7 +8251,7 @@
           "prompt"
         ],
         "title": "ExerciseProductionBlock",
-        "description": "Free production with a blurred model answer.\n\n``model_answer`` is optional: absent, the block is a\nreflection with no answer to compare (a course day's closing \"what did\nyou notice?\" line). Every lesson writer still provides one."
+        "description": "Free production with a blurred model answer.\n\n``model_answer`` is optional (LINGOCHUNK-646): absent, the block is a\nreflection with no answer to compare (a course day's closing \"what did\nyou notice?\" line). Every lesson writer still provides one."
       },
       "ExerciseShadowBlock": {
         "properties": {
@@ -8374,7 +8468,7 @@
           "blocks"
         ],
         "title": "ExtraSet",
-        "description": "A learner-requested \"More practice\" set for ONE exercise step.\n\nEvery exercise step offers another set of the SAME exercise on the SAME\nmaterial (a quiz step another few questions, \"Listen and repeat\" another\nthree lines), never the next lesson and never a different exercise. A set is generated on demand through the extra-exercise\npath and CACHED here, so a reload or a second visit re-reads it instead of\npaying for it again.\n\nThe rules, enforced by the document validators below: ``block_id`` names an\nexercise block in ``blocks``, every block in the set carries that block's\nown ``type``, and a step holds at most ``MAX_EXTRA_SETS_PER_BLOCK`` sets.\nThe first two are enforced by PRUNING at parse time, not by rejection: a\nset is server-managed, so deleting or retyping a step simply drops its\nextra practice rather than wedging the author's next save. The cap stays a\nrejection.\n\nServer-written: only the more-practice route appends one (an editor echo\nthat carries them back is accepted, ids and all, and an edit that never\nmentions the field keeps what is stored). A set is tied to the step AS IT\nWAS when the set was written, so an edit that changes that step's own\nwording, options or items drops its cached sets; the owner is the one who\ncan press again. Sets are never scored into lesson progress and never\nexported - the offline artefact is the authored lesson, not one learner's\nextra rounds.\n\nA document being CREATED cannot carry sets: ids are server-managed and\nfilled after validation, so an authored document has no block ids for a set\nto name and any set it sends is pruned. Sets appear only after the first\nsave, appended by the more-practice route (or by a job calling the same\nappend path)."
+        "description": "A learner-requested \"More practice\" set for ONE exercise step.\n\nEvery exercise step offers another set of the SAME exercise on the SAME\nmaterial (a quiz step another few questions, \"Listen and repeat\" another\nthree lines), never the next lesson and never a different exercise\n(LINGOCHUNK-73). A set is generated on demand through the extra-exercise\npath and CACHED here, so a reload or a second visit re-reads it instead of\npaying for it again.\n\nThe rules, enforced by the document validators below: ``block_id`` names an\nexercise block in ``blocks``, every block in the set carries that block's\nown ``type``, and a step holds at most ``MAX_EXTRA_SETS_PER_BLOCK`` sets.\nThe first two are enforced by PRUNING at parse time, not by rejection: a\nset is server-managed, so deleting or retyping a step simply drops its\nextra practice rather than wedging the author's next save. The cap stays a\nrejection.\n\nServer-written: only the more-practice route appends one (an editor echo\nthat carries them back is accepted, ids and all, and an edit that never\nmentions the field keeps what is stored). A set is tied to the step AS IT\nWAS when the set was written, so an edit that changes that step's own\nwording, options or items drops its cached sets; the owner is the one who\ncan press again. Sets are never scored into lesson progress and never\nexported - the offline artefact is the authored lesson, not one learner's\nextra rounds.\n\nA document being CREATED cannot carry sets: ids are server-managed and\nfilled after validation, so an authored document has no block ids for a set\nto name and any set it sends is pruned. Sets appear only after the first\nsave, appended by the more-practice route (or by a job calling the same\nappend path)."
       },
       "FsrsSummaryV1": {
         "properties": {
@@ -9901,7 +9995,7 @@
           "template"
         ],
         "title": "IslandBuilderBlock",
-        "description": "The learner writes their own island .\n\nONE block with a level-gated opening ``mode``: ``template`` (fill the\nframe: persona one's island with each frame's slots as gaps, below B1)\nor ``free`` (write it yourself with the frames as tap-to-insert chips,\nfrom B1). Either way the learner may switch, the text goes through one\ncheck, and the checked island can be given a voice (a text import of\nthe learner's own).\n\nThe WRITER never emits this block: the production worker inserts it\ninto an island set's lesson, before the review, so ``title`` and\n``instruction`` carry the server's fixed copy. ``submission_id`` names\nthe island set the lesson belongs to; the check and voice routes verify\nthat the caller owns it and read the frames from it, so the client\nnever sends frames. It is not an exercise shape (no \"More practice\"),\nis never scored, and is left out of the offline export."
+        "description": "The learner writes their own island (LINGOCHUNK-129, ruling R4).\n\nONE block with a level-gated opening ``mode``: ``template`` (fill the\nframe: persona one's island with each frame's slots as gaps, below B1)\nor ``free`` (write it yourself with the frames as tap-to-insert chips,\nfrom B1). Either way the learner may switch, the text goes through one\ncheck, and the checked island can be given a voice (a text import of\nthe learner's own).\n\nThe WRITER never emits this block: the production worker inserts it\ninto an island set's lesson, before the review, so ``title`` and\n``instruction`` carry the server's fixed copy. ``submission_id`` names\nthe island set the lesson belongs to; the check and voice routes verify\nthat the caller owns it and read the frames from it, so the client\nnever sends frames. It is not an exercise shape (no \"More practice\"),\nis never scored, and is left out of the offline export."
       },
       "IslandFrame": {
         "properties": {
@@ -13626,6 +13720,57 @@
         ],
         "title": "ValidationError"
       },
+      "VideoUrlV1": {
+        "properties": {
+          "url": {
+            "type": "string",
+            "title": "Url",
+            "description": "Presigned URL for the video file (MP4)"
+          },
+          "expires_in": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires In",
+            "description": "Seconds until the URL expires"
+          },
+          "width": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Width",
+            "description": "Picture width in pixels"
+          },
+          "height": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Height",
+            "description": "Picture height in pixels"
+          }
+        },
+        "type": "object",
+        "required": [
+          "url"
+        ],
+        "title": "VideoUrlV1",
+        "description": "A short-lived direct URL to an episode's video (supports HTTP Range)."
+      },
       "VocabBlock": {
         "properties": {
           "id": {
@@ -13880,6 +14025,12 @@
             "title": "Translation",
             "description": "Meaning in the learner's translation language"
           },
+          "deferred": {
+            "type": "boolean",
+            "title": "Deferred",
+            "description": "True when the import left the word unexplained, below the learner's level (word meanings by level): translation is empty",
+            "default": false
+          },
           "gender": {
             "anyOf": [
               {
@@ -14041,6 +14192,12 @@
             ],
             "title": "Translation",
             "description": "Meaning, from the learner's own content if present"
+          },
+          "deferred": {
+            "type": "boolean",
+            "title": "Deferred",
+            "description": "True when the import left the word unexplained, below the learner's level (word meanings by level): translation is empty",
+            "default": false
           },
           "gender": {
             "anyOf": [

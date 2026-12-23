@@ -48,17 +48,19 @@ const hosted = (position: number) => ({
 let routes: Record<string, (url: URL) => Response>;
 const asked: string[] = [];
 
-async function connect(): Promise<Client> {
+const MEDIA = "https://media.example";
+
+async function connect(mediaOrigin: string | null = null): Promise<Client> {
   const server = new McpServer({ name: "t", version: "0" }, { instructions: SERVER_INSTRUCTIONS });
-  registerTools(server, new LingoChunkClient(config), config, "remote", "https://lingochunk.example");
+  registerTools(server, new LingoChunkClient(config), config, "remote", "https://lingochunk.example", mediaOrigin);
   const [a, b] = InMemoryTransport.createLinkedPair();
   const client = new Client({ name: "t", version: "0" });
   await Promise.all([server.connect(a), client.connect(b)]);
   return client;
 }
 
-const call = async (name: string, args: Record<string, unknown> = {}) =>
-  (await (await connect()).callTool({ name, arguments: args })) as CallToolResult;
+const call = async (name: string, args: Record<string, unknown> = {}, mediaOrigin?: string) =>
+  (await (await connect(mediaOrigin)).callTool({ name, arguments: args })) as CallToolResult;
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), {
     status,
@@ -298,6 +300,68 @@ describe("play_phrases", () => {
     // The same line twice: the one that can play wins.
     const twice = [hit("y", 1, "Hallo", youtube), hit("a", 1, "Hallo")] as any;
     expect(pickHits(twice, 3).map((h) => h.submission.id)).toEqual(["a"]);
+  });
+});
+
+describe("an episode's own video", () => {
+  const film = (url = `${MEDIA}/bucket/a.mp4?sig=1`) => () => json({ url, expires_in: 3600, width: 854, height: 480 });
+  const show = async (mediaOrigin?: string) => {
+    routes["/sentences/search"] = () =>
+      json({ hits: [hit("a", 1, "Guten Tag"), hit("a", 2, "Guten Abend"), hit("y", 3, "Gute Nacht", youtube)] });
+    routes["/transcript"] = (url) => json(hosted(Number(url.searchParams.get("from_sentence"))));
+    return phrasesOf(await call("play_phrases", { find: "gute n" }, mediaOrigin));
+  };
+
+  it("is offered with its size, asked once per episode, and never for YouTube", async () => {
+    routes["/video-url"] = film();
+    const phrases = await show(MEDIA);
+    const size = { width: 854, height: 480 };
+    expect(phrases.map((p) => [p.submission_id, p.film])).toEqual([["a", size], ["y", null], ["a", size]]);
+    const videoCalls = asked.filter((path) => path.includes("/video-url"));
+    expect(videoCalls).toEqual(["/api/v1/submissions/a/video-url"]);
+    // The address lasts a short time and is only for the card, at the click.
+    expect(JSON.stringify(phrases)).not.toContain(MEDIA);
+  });
+
+  it("leaves the sound when there is no video, no answer, or no storage address", async () => {
+    for (const answer of [() => json({}, 404), () => json({}, 429), () => json({}, 500)]) {
+      routes["/video-url"] = answer;
+      expect((await show(MEDIA))[0]).toMatchObject({ playable: true, film: null });
+    }
+    asked.length = 0;
+    routes["/video-url"] = film();
+    expect((await show())[0]).toMatchObject({ playable: true, film: null });
+    expect(asked.some((path) => path.includes("/video-url"))).toBe(false);
+  });
+
+  it("is refused from any place but the storage address", async () => {
+    for (const url of ["https://evil.example/a.mp4", "http://media.example/a.mp4", "https://media.example.evil.example/a", "blob:https://media.example/x", "javascript:alert(1)", "x"]) {
+      routes["/video-url"] = film(url);
+      expect((await show(MEDIA))[0]!.film, url).toBeNull();
+      expect((await call("get_phrase_video", { submission_id: "a" }, MEDIA)).isError, url).toBe(true);
+    }
+  });
+
+  it("reaches the card alone, and the card may load from that one place", async () => {
+    routes["/video-url"] = film();
+    const result = await call("get_phrase_video", { submission_id: "a" }, MEDIA);
+    expect(result.structuredContent).toEqual({ url: `${MEDIA}/bucket/a.mp4?sig=1`, width: 854, height: 480 });
+    expect(textOf(result)).not.toContain(MEDIA);
+    const client = await connect(MEDIA);
+    const { tools } = await client.listTools();
+    expect((tools.find((t) => t.name === "get_phrase_video")!._meta as any).ui.visibility).toEqual(["app"]);
+    const { contents } = await client.readResource({ uri: CARD_URI });
+    expect((contents[0]!._meta as any).ui.csp).toEqual({
+      frameDomains: ["https://www.youtube-nocookie.com"],
+      resourceDomains: [MEDIA],
+    });
+  });
+
+  it("says nothing of the network when the API does not answer", async () => {
+    routes["/video-url"] = () => { throw new TypeError("connect http://api.internal:8000"); };
+    const result = await call("get_phrase_video", { submission_id: "a" }, MEDIA);
+    expect(result.isError).toBe(true);
+    expect(JSON.stringify(result)).not.toContain("internal");
   });
 });
 

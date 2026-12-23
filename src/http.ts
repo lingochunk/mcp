@@ -217,6 +217,7 @@ async function handle(
     { baseUrl: options.baseUrl, token, clipDir: "" },
     "remote",
     options.publicOrigin,
+    options.mediaOrigin,
   );
   registerPrompts(server);
 

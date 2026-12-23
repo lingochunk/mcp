@@ -24,7 +24,7 @@ required, everything happens by talking to an AI assistant.
 
 ## What it gives an agent
 
-Forty-eight tools (forty-six on the hosted server, which cannot read or write
+Forty-nine tools (forty-seven on the hosted server, which cannot read or write
 files on your computer). Twenty-three read from your account; twenty-one write
 to it, ten of them able to replace or delete something; four help you compose
 and store nothing: `whats_possible` answers "what can I do here?" with a
@@ -50,8 +50,9 @@ decide when to ask.
 | `get_transcript` | `content:read` | A submission's timestamped sentences + translations, sliceable by sentence or time range. Answers in pages that fit one tool result (`next_from_sentence` says where the next starts); `detail='full'` adds the ids the annotation tools anchor to. |
 | `get_audio_url` | `content:read` | A short-lived presigned URL to the full native audio (Range-capable), and `app_url`, the link to give to a person. |
 | `search_examples` | `content:read` | Example sentences across your library, by word (`lemma`) or text (`q`). A capped sample, not exhaustive. |
-| `play_phrases` | `content:read` | Up to six phrases from your library, by word or by exact sentence, on a card with a Play button each: the real speaker, inside the chat. A YouTube phrase plays in YouTube's own player on the card, or opens on YouTube where the chat does not allow that player. Clients without cards get the text and links. |
+| `play_phrases` | `content:read` | Up to six phrases from your library, by word or by exact sentence, on a card with a Play button each: the real speaker, inside the chat. A phrase from a video shows its video. A YouTube phrase plays in YouTube's own player on the card, or opens on YouTube where the chat does not allow that player. Clients without cards get the text and links. |
 | `get_phrase_audio` | `content:read` | One phrase's sound, fetched by that card when you click on Play. Not for the assistant. |
+| `get_phrase_video` | `content:read` | The short-lived address of an episode's own video, for that card alone; never for a YouTube episode. Hosted server only: elsewhere the phrase plays its sound. |
 | `get_audio_clip` | `content:read` | Cuts a short native-audio snippet, **saves it to a local file**, and returns `{path, media_type, size_bytes}` for embedding in lessons. Local server only. |
 | `get_study_stats` | `stats:read` | Your study record: today against your daily goal, the streak, lifetime totals, a day-by-day window and your study settings. |
 | `upload_episode` | `submissions:write` | Uploads an audio or video file **from your computer** for processing (optionally into a collection you own). Retrying the same file with the same settings within a day returns the first upload instead of a second charge. Local server only; needs Node.js 20 or later. |
@@ -394,6 +395,7 @@ API (the API stays the sole authority; the server stores nothing). A
 | Variable | Required | Default | Meaning |
 |---|---|---|---|
 | `LINGOCHUNK_MCP_PORT` | no | `8100` | Listen port (`PORT` honoured as fallback). |
+| `LINGOCHUNK_MEDIA_ORIGIN` | no | none | The one https origin where the API's videos are stored. The phrase card may then show an episode's own video; without it phrases play their sound only. |
 | `LINGOCHUNK_BASE_URL` | no | `https://lingochunk.com` | API origin; co-located deployments should point at the loopback origin. |
 
 Endpoints: `POST /mcp` (the MCP wire), `GET /health` (liveness).

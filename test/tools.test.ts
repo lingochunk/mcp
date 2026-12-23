@@ -174,6 +174,7 @@ describe("tool registration", () => {
         "get_lesson_view_url",
         "get_lesson_writer_brief",
         "get_phrase_audio",
+        "get_phrase_video",
         "get_study_stats",
         "get_submission_status",
         "get_transcript",

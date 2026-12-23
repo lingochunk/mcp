@@ -308,6 +308,13 @@ export interface GuidedPlanResult {
 
 export type QueryValue = string | number | boolean | undefined | null;
 
+/** An episode's own video, at an address that lasts a short time. */
+export interface VideoAddress {
+  url: string;
+  width?: number | null;
+  height?: number | null;
+}
+
 /** How long any single request may take before we abort it. */
 export const REQUEST_TIMEOUT_MS = 30_000;
 /** An upload sends the whole file: allow it far longer than a read. */
@@ -705,6 +712,12 @@ export class LingoChunkClient {
     return this.getJson(
       `/submissions/${encodeURIComponent(submissionId)}/audio-url`,
     );
+  }
+
+  getVideoUrl(submissionId: string): Promise<VideoAddress> {
+    return this.getJson(
+      `/submissions/${encodeURIComponent(submissionId)}/video-url`,
+    ) as Promise<VideoAddress>;
   }
 
   searchExamples(params: Record<string, QueryValue>): Promise<unknown> {
