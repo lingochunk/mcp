@@ -114,10 +114,12 @@ const fromYoutube = (hit: SearchHit): boolean =>
 
 function toPhrase(hit: SearchHit, origin: string): Phrase {
   const youtube = fromYoutube(hit);
-  const start = Math.max(0, hit.start - PAD_BEFORE);
-  const creditUrl = webUrl(
-    hit.credit?.moment?.url ?? hit.credit?.video_url ?? hit.credit?.creator_url,
-  );
+  // The air gives way when a line nearly fills the longest clip; the line's
+  // own sounds are never cut.
+  const room = Math.max(0, MAX_CLIP_SECONDS - (hit.end - hit.start));
+  const start = Math.max(0, hit.start - Math.min(PAD_BEFORE, room / 3));
+  const end = hit.end + Math.min(PAD_AFTER, room / 2);
+  const videoUrl = hit.credit?.moment?.url ?? hit.credit?.video_url;
   return {
     submission_id: hit.submission.id,
     position: hit.position,
@@ -126,13 +128,12 @@ function toPhrase(hit: SearchHit, origin: string): Phrase {
     translation: hit.translation ?? null,
     lang: hit.lang ?? null,
     start: seconds(start),
-    // The air never pushes a line that fits past what one clip may hold.
-    end: seconds(Math.min(hit.end + PAD_AFTER, start + MAX_CLIP_SECONDS - 0.01)),
+    end: seconds(end),
     playable:
-      !youtube && !hit.unverified && hit.end - hit.start < MAX_CLIP_SECONDS,
+      !youtube && !hit.unverified && hit.end - hit.start <= MAX_CLIP_SECONDS,
     credit: hit.credit?.text ?? null,
-    credit_url: creditUrl,
-    watch_url: youtube ? (webUrl(hit.source_url) ?? creditUrl) : null,
+    credit_url: webUrl(videoUrl ?? hit.credit?.creator_url),
+    watch_url: youtube ? (webUrl(hit.source_url) ?? webUrl(videoUrl)) : null,
     app_url:
       `${origin}/submissions/${encodeURIComponent(hit.submission.id)}` +
       `/listen?sentence=${hit.position}`,
@@ -246,13 +247,22 @@ function phrasesText(phrases: Phrase[]): string {
       `sentence ${p.position}) ${link}`
     );
   });
+  const playable = phrases.filter((p) => p.playable).length;
+  const buttons =
+    playable === phrases.length
+      ? "with a Play button each"
+      : playable === 0
+        ? "WITHOUT a Play button: they play only on YouTube or in LingoChunk, " +
+          "through the links on the card"
+        : `with a Play button on ${playable} of ${phrases.length}; the others ` +
+          "play only on YouTube or in LingoChunk, through the links on the card";
   return (
     lines.join("\n") +
     "\n\nIn ChatGPT, Claude and other clients that draw cards the user now " +
-    "sees these phrases with a Play button each (a YouTube phrase opens on " +
-    "YouTube instead). Do not list them again there: say one short thing " +
-    "about them and ask what the user heard. In a client without cards, " +
-    "give each phrase with its link."
+    `sees these phrases ${buttons}. Do not list them again there: say one ` +
+    "short thing about them" +
+    (playable ? " and ask what the user heard" : "") +
+    ". In a client without cards, give each phrase with its link."
   );
 }
 
@@ -413,7 +423,7 @@ export function registerPhrasePlayer(
       },
     },
     async ({ submission_id, start, end }) => {
-      if (!(start < end) || end - start > MAX_CLIP_SECONDS) {
+      if (!(start < end) || end - start > MAX_CLIP_SECONDS + 0.001) {
         return {
           content: [{ type: "text", text: "This phrase is too long to play here." }],
           isError: true,

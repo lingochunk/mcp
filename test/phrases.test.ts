@@ -153,6 +153,16 @@ describe("play_phrases", () => {
       const [phrase] = phrasesOf(await call("play_phrases", { find: "bis morgen" }));
       expect(phrase).toMatchObject({ playable: false, watch_url: null });
     }
+    expect(textOf(await call("play_phrases", { find: "bis morgen" }))).toContain("WITHOUT a Play button");
+  });
+
+  it("never sends Watch on YouTube to a creator's own site", async () => {
+    const credit = { ...youtube, moment: null, video_url: null, creator_url: "https://creator.example" };
+    routes["/sentences/search"] = () => json({ hits: [hit("y", 2, "Hallo zusammen", credit)] });
+    expect(phrasesOf(await call("play_phrases", { find: "hallo zusammen" }))[0]).toMatchObject({
+      watch_url: null,
+      credit_url: "https://creator.example",
+    });
   });
 
   it("keeps the creator's link of a licensed recording, on the card and in the words", async () => {
@@ -166,11 +176,14 @@ describe("play_phrases", () => {
   it("fits a long line into one clip, and gives a longer one no Play", async () => {
     const credit = { text: "c", playback: "hosted_media" };
     const long = (end: number) => ({ ...hit("h", 1, `Lang ${end}`, credit), start: 1, end });
-    routes["/sentences/search"] = () => json({ hits: [long(60.9), long(62)] });
-    const [fits, not] = phrasesOf(await call("play_phrases", { find: "lang lang", limit: 2 }));
-    expect(fits!.playable).toBe(true);
-    expect(fits!.end - fits!.start).toBeLessThanOrEqual(60);
-    expect(not!.playable).toBe(false);
+    routes["/sentences/search"] = () => json({ hits: [long(60.99), long(61), long(62)] });
+    const shown = phrasesOf(await call("play_phrases", { find: "lang lang", limit: 3 }));
+    expect(shown.map((p) => p.playable)).toEqual([true, true, false]);
+    for (const [i, end] of [60.99, 61].entries()) {
+      expect(shown[i]!.start).toBeLessThanOrEqual(1);
+      expect(shown[i]!.end).toBeGreaterThanOrEqual(end);
+      expect(shown[i]!.end - shown[i]!.start).toBeLessThanOrEqual(60.001);
+    }
   });
 
   it("makes a link of a web address only", async () => {
