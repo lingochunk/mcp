@@ -61,6 +61,18 @@ describe("loadHttpConfig", () => {
     expect(config.publicOrigin).toBe("https://lingochunk.com");
   });
 
+  it("takes one exact https origin for the media storage, or none", () => {
+    const from = (value?: string) => loadHttpConfig({ LINGOCHUNK_MEDIA_ORIGIN: value }).mediaOrigin;
+    expect(from()).toBeNull();
+    expect(from("")).toBeNull();
+    expect(from("https://Media.example")).toBe("https://media.example");
+    for (const bad of ["http://media.example", "https://*.example", "https://media.example/x", "https://a.example https://b.example", "https:", "*"]) {
+      expect(() => from(bad), bad).toThrowError(/LINGOCHUNK_MEDIA_ORIGIN/);
+    }
+    expect(from("https://media.example:9000")).toBe("https://media.example:9000");
+    expect(() => from("https://account.example/bucket")).not.toThrowError(/account/);
+  });
+
   it("prefers LINGOCHUNK_MCP_PORT over the PaaS PORT fallback", () => {
     expect(loadHttpConfig({ PORT: "3000" }).port).toBe(3000);
     expect(

@@ -44,7 +44,7 @@
   /* YouTube asks for 200 by 200 at least, with nothing drawn over it. */
   .video {
     flex: none; width: calc(100% + 32px); margin: 0 -16px -14px; border: 0;
-    aspect-ratio: 16 / 9; min-height: 200px; background: #000;
+    aspect-ratio: 16 / 9; min-height: 200px; max-height: 480px; background: #000;
   }
   .text { font-size: 18px; line-height: 1.35; margin: 0; }
   .translation { margin: 2px 0 0; color: var(--ink-2); font-size: 15px; }
@@ -227,9 +227,10 @@
     return svg;
   }
 
-  function face(row, isPlaying) {
-    const [shape, word] = !isPlaying ? [PLAY, "Play"]
-      : row.phrase.playable ? [PAUSE, "Pause"] : [CLOSE, "Close the video"];
+  // "" at rest, else what is on: "sound" or "video".
+  function face(row, on) {
+    const [shape, word] = on === "sound" ? [PAUSE, "Pause"]
+      : on === "video" ? [CLOSE, "Close the video"] : [PLAY, "Play"];
     row.button.replaceChildren(icon(shape));
     row.button.setAttribute("aria-label", `${word}: ${row.phrase.text}`);
   }
@@ -239,7 +240,7 @@
     const { source, row } = playing;
     playing = null;
     source.stop();
-    face(row, false);
+    face(row, "");
   }
 
   function begin(row, sound) {
@@ -251,7 +252,7 @@
     };
     playing = { source, row };
     source.start();
-    face(row, true);
+    face(row, "sound");
   }
 
   async function clip(row) {
@@ -317,12 +318,19 @@
 
   function closeVideo(why) {
     if (!video) return;
-    const { frame, row, watcher, asking } = video;
+    const { frame, row, asking, watcher } = video;
     video = null;
-    clearInterval(asking);
-    watcher.disconnect();
+    if (watcher) {
+      clearInterval(asking);
+      watcher.disconnect();
+    } else {
+      // An own video: this also ends its download.
+      frame.pause();
+      frame.removeAttribute("src");
+      frame.load();
+    }
     frame.remove();
-    face(row, false);
+    face(row, "");
     if (why) tell(row.note, `${why} Click on Watch on YouTube.`);
   }
 
@@ -361,14 +369,16 @@
     row.item.append(frame);
     frame.src = `${YOUTUBE}/embed/${encodeURIComponent(id)}?` +
       new URLSearchParams({ start, end, playsinline: 1, rel: 0, enablejsapi: 1 });
-    face(row, true);
+    face(row, "video");
     watcher.observe(frame);
-    // The last phrase's player opens under the edge of the screen. The chat
-    // needs a moment to make the card taller first.
+    reveal(frame);
+  }
+
+  // The last phrase's video opens under the edge of the screen. The chat
+  // needs a moment to make the card taller first.
+  function reveal(frame) {
     setTimeout(() => {
-      if (video && video.frame === frame && video.inView <= 0.5) {
-        frame.scrollIntoView({ block: "nearest" });
-      }
+      if (video && video.frame === frame) frame.scrollIntoView({ block: "nearest" });
     }, 400);
   }
 
@@ -383,7 +393,7 @@
   }
 
   window.addEventListener("message", (event) => {
-    if (!video || event.origin !== YOUTUBE || event.source !== video.frame.contentWindow) return;
+    if (!video || !video.watcher || event.origin !== YOUTUBE || event.source !== video.frame.contentWindow) return;
     let m;
     try { m = JSON.parse(event.data); } catch { return; }
     clearInterval(video.asking);
@@ -401,20 +411,134 @@
       if (early) video.asked = false;
       if (early || video.inView === 0) return command("pauseVideo");
       video.ended = false;
-      face(video.row, true);
+      face(video.row, "video");
       if (!video.heard) heard(video.row);
       video.heard = true;
     } else if (state === 0) {
       // The end of the phrase: the button then plays it again.
       video.ended = true;
-      face(video.row, false);
+      face(video.row, "");
     }
   });
   document.addEventListener("securitypolicyviolation", (event) => {
-    if (/^(frame|child|default)-src/.test(event.effectiveDirective)) {
+    if (video && video.watcher && /^(frame|child|default)-src/.test(event.effectiveDirective)) {
       closeVideo("This chat does not show YouTube's player.");
     }
   });
+
+  // --- The episode's own video ----------------------------------------------
+  // A chat may refuse it, as it may refuse every outside address. The phrase
+  // then plays its sound, and so do the others without asking again.
+  let filmsRefused = false;
+
+  function filmAllowed(url) {
+    const { sandbox } = host.hostCapabilities || {};
+    return !sandbox || !sandbox.csp ||
+      (sandbox.csp.resourceDomains || []).includes(new URL(url).origin);
+  }
+
+  async function toggleFilm(row) {
+    if (row.button.getAttribute("aria-busy") === "true") return;
+    if (video && video.row === row) {
+      if (!video.ended) return closeVideo();
+      // Again, from the start of the phrase.
+      video.ended = false;
+      video.frame.currentTime = row.phrase.start;
+      video.frame.play().catch(() => {});
+      return face(row, "video");
+    }
+    stop();
+    closeVideo();
+    // Inside the click, for the sound that may have to stand in.
+    openSpeaker();
+    row.note.hidden = true;
+    row.button.setAttribute("aria-busy", "true");
+    current = row;
+    // From the click to the first picture, address and all; then the sound.
+    const deadline = performance.now() + 8000;
+    // An iPhone lets a video sound by itself only if the click touched it.
+    const frame = el("video", "video");
+    frame.load();
+    let url;
+    try {
+      const result = await request("tools/call", {
+        name: "get_phrase_video",
+        arguments: { submission_id: row.phrase.submission_id },
+      }, 8000);
+      url = !result.isError && result.structuredContent && result.structuredContent.url;
+      if (url && !filmAllowed(url)) url = null;
+    } catch { /* the sound stands in */ }
+    row.button.removeAttribute("aria-busy");
+    if (current !== row) return;
+    if (!url) return toggle(row);
+    showFilm(row, frame, url, deadline);
+  }
+
+  function showFilm(row, frame, url, deadline) {
+    const { start, end, film } = row.phrase;
+    frame.controls = true;
+    frame.playsInline = true;
+    frame.setAttribute("controlslist", "nodownload");
+    frame.setAttribute("aria-label", row.phrase.text);
+    frame.style.aspectRatio = `${film.width} / ${film.height}`;
+    const mine = () => video && video.frame === frame;
+    let played = false;
+    let patience;
+    const giveUp = () => {
+      clearTimeout(patience);
+      if (!mine()) return;
+      if (!played) filmsRefused = true;
+      closeVideo();
+      toggle(row);
+    };
+    // Each try to start gets its time, also one with the video's own Play.
+    frame.addEventListener("play", () => {
+      clearTimeout(patience);
+      if (!played) patience = setTimeout(giveUp, Math.max(2000, deadline - performance.now()));
+    });
+    frame.addEventListener("error", giveUp);
+    // It stops once at the end of the phrase. Who then goes on with the
+    // video's own controls wants to see more, and may.
+    const atEnd = () => {
+      if (!mine() || video.ended || frame.currentTime < end) return;
+      video.ended = true;
+      frame.pause();
+      face(row, "");
+    };
+    const watch = () => {
+      atEnd();
+      if (mine() && !frame.paused) requestAnimationFrame(watch);
+    };
+    frame.addEventListener("timeupdate", atEnd);
+    frame.addEventListener("ended", () => {
+      if (!mine()) return;
+      video.ended = true;
+      face(row, "");
+    });
+    frame.addEventListener("playing", () => {
+      played = true;
+      clearTimeout(patience);
+      if (!mine()) return;
+      watch();
+      if (!video.heard) heard(row);
+      video.heard = true;
+    });
+    video = { frame, row, ended: false, heard: false };
+    row.item.append(frame);
+    face(row, "video");
+    frame.src = `${url}#t=${start}`;
+    // When the browser wants one more click, the video's own Play is there.
+    frame.play().catch((error) => error.name === "NotAllowedError" && clearTimeout(patience));
+    reveal(frame);
+  }
+
+  // One button, whatever the phrase has.
+  function press(row) {
+    if (row.phrase.video) return toggleVideo(row);
+    if (playing && playing.row === row) return stop();
+    if (row.phrase.film && !filmsRefused) return toggleFilm(row);
+    return toggle(row);
+  }
 
   // --- The two views -------------------------------------------------------
   function drawPhrases(data) {
@@ -434,8 +558,8 @@
       const row = { phrase, item, number: list.children.length + 1, note: noteLine(), button: el("button", "play") };
       if (phrase.playable || (phrase.video && showsYoutube())) {
         row.button.type = "button";
-        row.button.addEventListener("click", () => (phrase.playable ? toggle : toggleVideo)(row));
-        face(row, false);
+        row.button.addEventListener("click", () => press(row));
+        face(row, "");
         item.append(row.button);
       }
       const links = el("div", "links");

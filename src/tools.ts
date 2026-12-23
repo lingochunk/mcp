@@ -645,6 +645,7 @@ export const TOOL_ANNOTATIONS: Readonly<Record<string, ToolAnnotations>> = {
   whats_possible: READ,
   play_phrases: READ,
   get_phrase_audio: READ,
+  get_phrase_video: READ,
   get_authoring_guide: READ,
   validate_lesson: READ,
   resolve_audio: READ,
@@ -766,6 +767,7 @@ export function registerTools(
   /** Where the user opens the app; not config.baseUrl, which on the hosted
    *  server is the API's address inside the network. */
   origin: string = config.baseUrl,
+  mediaOrigin: string | null = null,
 ): void {
   const local = mode === "local";
   server = withAnnotations(server);
@@ -1035,7 +1037,7 @@ export function registerTools(
     () => whatsPossible(client, origin),
   );
 
-  registerPhrasePlayer(server, client, origin, errorResult);
+  registerPhrasePlayer(server, client, origin, mediaOrigin, errorResult);
 
   server.registerTool(
     "get_authoring_guide",
