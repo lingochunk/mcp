@@ -38,6 +38,12 @@ function hit(submission: string, position: number, text: string, credit: unknown
   };
 }
 
+/** A transcript slice of media LingoChunk hosts: no YouTube moment. */
+const hosted = (position: number) => ({
+  credit: null,
+  sentences: [{ position, text: "x", start: 0.05, end: 2, source_url: null }],
+});
+
 let routes: Record<string, (url: URL) => Response>;
 const asked: string[] = [];
 
@@ -101,6 +107,7 @@ describe("play_phrases", () => {
   it("falls back to the text when the word list has no examples", async () => {
     routes["/sentences/search"] = (url) =>
       json({ hits: url.searchParams.has("q") ? [hit("a", 7, "Obwohl es regnet.")] : [] });
+    routes["/transcript"] = () => json(hosted(7));
     const result = await call("play_phrases", { find: "obwohl", language: "DE" });
     expect(phrasesOf(result)[0]).toMatchObject({
       text: "Obwohl es regnet.",
@@ -128,7 +135,6 @@ describe("play_phrases", () => {
     routes["/sentences/search"] = () => json({ hits: [hit("mine", 4, "Bis morgen")] });
     routes["/transcript"] = () =>
       json({
-        title: "Pasted",
         credit: null,
         sentences: [
           { position: 4, text: "Bis morgen", start: 1, end: 2, source_url: "https://www.youtube.com/watch?v=abc&t=1s" },
@@ -140,6 +146,33 @@ describe("play_phrases", () => {
     });
   });
 
+  it("offers no Play when it cannot tell whether a line is from YouTube", async () => {
+    routes["/sentences/search"] = () => json({ hits: [hit("mine", 4, "Bis morgen")] });
+    for (const answer of [() => json({}, 429), () => json({ sentences: [] })]) {
+      routes["/transcript"] = answer;
+      const [phrase] = phrasesOf(await call("play_phrases", { find: "bis morgen" }));
+      expect(phrase).toMatchObject({ playable: false, watch_url: null });
+    }
+  });
+
+  it("keeps the creator's link of a licensed recording, on the card and in the words", async () => {
+    const credit = { text: "Voices by Ana (CC BY)", playback: "hosted_media", creator_url: "https://ana.example" };
+    routes["/sentences/search"] = () => json({ hits: [hit("h", 1, "Guten Tag", credit)] });
+    const result = await call("play_phrases", { find: "guten tag" });
+    expect(phrasesOf(result)[0]).toMatchObject({ playable: true, credit_url: "https://ana.example" });
+    expect(textOf(result)).toContain("Voices by Ana (CC BY) https://ana.example");
+  });
+
+  it("fits a long line into one clip, and gives a longer one no Play", async () => {
+    const credit = { text: "c", playback: "hosted_media" };
+    const long = (end: number) => ({ ...hit("h", 1, `Lang ${end}`, credit), start: 1, end });
+    routes["/sentences/search"] = () => json({ hits: [long(60.9), long(62)] });
+    const [fits, not] = phrasesOf(await call("play_phrases", { find: "lang lang", limit: 2 }));
+    expect(fits!.playable).toBe(true);
+    expect(fits!.end - fits!.start).toBeLessThanOrEqual(60);
+    expect(not!.playable).toBe(false);
+  });
+
   it("makes a link of a web address only", async () => {
     const odd = { ...youtube, moment: { url: "javascript:alert(1)" } };
     routes["/sentences/search"] = () => json({ hits: [hit("y", 2, "Hallo zusammen", odd)] });
@@ -149,7 +182,6 @@ describe("play_phrases", () => {
   it("shows exact lines in the order asked, with the transcript's own words", async () => {
     routes["/transcript"] = (url) =>
       json({
-        title: "Ep",
         learning_language: "de",
         credit: null,
         sentences: [
@@ -163,6 +195,9 @@ describe("play_phrases", () => {
       ],
     });
     expect(phrasesOf(result).map((p) => p.text)).toEqual(["Satz 9", "Satz 3"]);
+    // The API's transcript slice has no title.
+    expect(phrasesOf(result)[0]!.title).toBeNull();
+    expect(textOf(result)).not.toMatch(/undefined|null/);
   });
 
   it("says so when nothing matches or nothing was asked for", async () => {
@@ -181,6 +216,9 @@ describe("play_phrases", () => {
     ] as any;
     expect(pickHits(hits, 3).map((h) => h.text)).toEqual(["A1", "B1", "Y1"]);
     expect(pickHits(hits, 9).map((h) => h.text)).toEqual(["A1", "B1", "Y1", "A3"]);
+    // The same line twice: the one that can play wins.
+    const twice = [hit("y", 1, "Hallo", youtube), hit("a", 1, "Hallo")] as any;
+    expect(pickHits(twice, 3).map((h) => h.submission.id)).toEqual(["a"]);
   });
 });
 
@@ -255,6 +293,8 @@ describe("the overview", () => {
     expect(choicesOf(await call("whats_possible"))[0]!.url).toBe("https://lingochunk.example/discover");
     routes["/library"] = () => json({ detail: "scope" }, 403);
     const result = await call("whats_possible");
+    expect(choicesOf(result)).toHaveLength(5);
+    expect(JSON.stringify(choicesOf(result))).not.toMatch(/undefined|null/);
     expect(result.isError).toBeFalsy();
     expect(textOf(result)).toContain("What you can do with LingoChunk");
   });

@@ -40,11 +40,13 @@ interface Credit {
   text: string;
   playback: string;
   video_url?: string | null;
+  creator_url?: string | null;
   moment?: { url?: string | null } | null;
 }
 
 interface SearchHit {
-  submission: { id: string; title: string };
+  /** A transcript line comes without its episode's title. */
+  submission: { id: string; title: string | null };
   position: number;
   text: string;
   translation?: string | null;
@@ -53,12 +55,14 @@ interface SearchHit {
   lang?: string | null;
   credit?: Credit | null;
   /** The line's moment on YouTube; set for every YouTube episode, a
-   *  learner's own pasted video included, which carries no credit. */
+   *  learner's own pasted video included, which carries no credit. Absent
+   *  on a search hit, where only the credit speaks of YouTube. */
   source_url?: string | null;
+  /** Nothing has said yet whether this line is from YouTube. */
+  unverified?: boolean;
 }
 
 interface Slice {
-  title: string;
   learning_language?: string;
   credit?: Credit | null;
   sentences: {
@@ -75,7 +79,7 @@ interface Slice {
 export interface Phrase {
   submission_id: string;
   position: number;
-  title: string;
+  title: string | null;
   text: string;
   translation: string | null;
   lang: string | null;
@@ -84,6 +88,8 @@ export interface Phrase {
   /** False for a YouTube episode: it plays only in YouTube's own player. */
   playable: boolean;
   credit: string | null;
+  /** Where the credit links: the moment, else the video, else the creator. */
+  credit_url: string | null;
   watch_url: string | null;
   app_url: string;
 }
@@ -100,11 +106,18 @@ export function brief(text: string, max = 120): string {
 
 /** Only a web address ever becomes a link. */
 function webUrl(url: string | null | undefined): string | null {
-  return url && /^https:\/\//i.test(url) ? url : null;
+  return url && /^https?:\/\//i.test(url) ? url : null;
 }
 
+const fromYoutube = (hit: SearchHit): boolean =>
+  hit.credit?.playback === YOUTUBE_ONLY || Boolean(hit.source_url);
+
 function toPhrase(hit: SearchHit, origin: string): Phrase {
-  const youtube = hit.credit?.playback === YOUTUBE_ONLY || Boolean(hit.source_url);
+  const youtube = fromYoutube(hit);
+  const start = Math.max(0, hit.start - PAD_BEFORE);
+  const creditUrl = webUrl(
+    hit.credit?.moment?.url ?? hit.credit?.video_url ?? hit.credit?.creator_url,
+  );
   return {
     submission_id: hit.submission.id,
     position: hit.position,
@@ -112,13 +125,14 @@ function toPhrase(hit: SearchHit, origin: string): Phrase {
     text: hit.text,
     translation: hit.translation ?? null,
     lang: hit.lang ?? null,
-    start: seconds(Math.max(0, hit.start - PAD_BEFORE)),
-    end: seconds(hit.end + PAD_AFTER),
-    playable: !youtube,
+    start: seconds(start),
+    // The air never pushes a line that fits past what one clip may hold.
+    end: seconds(Math.min(hit.end + PAD_AFTER, start + MAX_CLIP_SECONDS - 0.01)),
+    playable:
+      !youtube && !hit.unverified && hit.end - hit.start < MAX_CLIP_SECONDS,
     credit: hit.credit?.text ?? null,
-    watch_url: youtube
-      ? webUrl(hit.credit?.moment?.url ?? hit.source_url ?? hit.credit?.video_url)
-      : null,
+    credit_url: creditUrl,
+    watch_url: youtube ? (webUrl(hit.source_url) ?? creditUrl) : null,
     app_url:
       `${origin}/submissions/${encodeURIComponent(hit.submission.id)}` +
       `/listen?sentence=${hit.position}`,
@@ -131,7 +145,12 @@ function toPhrase(hit: SearchHit, origin: string): Phrase {
 export function pickHits(hits: SearchHit[], limit: number): SearchHit[] {
   const episodes = new Map<string, SearchHit[]>();
   const seen = new Set<string>();
-  for (const hit of hits) {
+  // Those that can play come first, so they also win over a repeat that cannot.
+  const ordered = [
+    ...hits.filter((hit) => !fromYoutube(hit)),
+    ...hits.filter(fromYoutube),
+  ];
+  for (const hit of ordered) {
     const line = hit.text.trim().toLowerCase();
     if (seen.has(line)) continue;
     seen.add(line);
@@ -139,11 +158,7 @@ export function pickHits(hits: SearchHit[], limit: number): SearchHit[] {
     list.push(hit);
     episodes.set(hit.submission.id, list);
   }
-  const queues = [...episodes.values()].sort(
-    (a, b) =>
-      Number(a[0]!.credit?.playback === YOUTUBE_ONLY) -
-      Number(b[0]!.credit?.playback === YOUTUBE_ONLY),
-  );
+  const queues = [...episodes.values()];
   const picked: SearchHit[] = [];
   for (let round = 0; picked.length < limit; round++) {
     const layer = queues.flatMap((q) => (q[round] ? [q[round]!] : []));
@@ -174,7 +189,8 @@ async function findPhrases(
 
 /** A search hit says it is from YouTube only through its credit, and a video
  *  the learner pasted has none. Its transcript line does say, so ask, rather
- *  than show a Play button the API would refuse. */
+ *  than show a Play button the API would refuse. Without an answer the line
+ *  gets no Play: nothing from YouTube may look playable here. */
 async function markYoutube(
   client: LingoChunkClient,
   hit: SearchHit,
@@ -183,7 +199,9 @@ async function markYoutube(
   const [line] = await readLines(client, [
     { submission_id: hit.submission.id, position: hit.position },
   ]).catch(() => []);
-  return line ? { ...hit, source_url: line.source_url } : hit;
+  return line
+    ? { ...hit, source_url: line.source_url }
+    : { ...hit, unverified: true };
 }
 
 async function readLines(
@@ -204,7 +222,7 @@ async function readLines(
       return [
         {
           ...line,
-          submission: { id: submission_id, title: slice.title },
+          submission: { id: submission_id, title: null },
           lang: line.lang ?? slice.learning_language ?? null,
           credit,
         },
@@ -218,10 +236,13 @@ async function readLines(
 function phrasesText(phrases: Phrase[]): string {
   const lines = phrases.map((p, i) => {
     const link = p.watch_url ?? p.app_url;
+    const source = p.credit
+      ? p.credit + (p.credit_url && p.credit_url !== link ? ` ${p.credit_url}` : "")
+      : p.title;
     return (
       `${i + 1}. "${p.text}"` +
       (p.translation ? ` = ${p.translation}` : "") +
-      ` (${p.credit ?? p.title}; submission ${p.submission_id}, ` +
+      ` (${source ? `${source}; ` : ""}submission ${p.submission_id}, ` +
       `sentence ${p.position}) ${link}`
     );
   });
@@ -347,7 +368,13 @@ export function registerPhrasePlayer(
                   "another word or form; do not invent a phrase.",
               },
             ],
-            structuredContent: { view: "none" },
+            structuredContent: {
+              view: "none",
+              title: "Nothing found",
+              line: find
+                ? `No phrase with “${brief(find, 60)}” in your library yet.`
+                : "These phrases are not in your library.",
+            },
           };
         }
         const phrases = hits.map((hit) => toPhrase(hit, origin));
@@ -439,8 +466,9 @@ function mainLanguage(items: LibraryItem[]): string {
   return [...counts].sort((a, b) => b[1] - a[1])[0]![0];
 }
 
-export function startChoices(items: LibraryItem[], origin: string): Choice[] {
-  if (items.length === 0) {
+export function startChoices(items: LibraryItem[] | null, origin: string): Choice[] {
+  // Null: the library could not be read, so the menu names nothing from it.
+  if (items && items.length === 0) {
     return [
       {
         title: "Choose your first episode",
@@ -449,30 +477,30 @@ export function startChoices(items: LibraryItem[], origin: string): Choice[] {
       },
     ];
   }
-  const language = languageName(mainLanguage(items));
-  const latest = brief(
-    items.find((i) => i.learning_language === mainLanguage(items))!.title,
-  );
+  const main = items && mainLanguage(items);
+  const language = main ? `${languageName(main)} ` : "";
+  const title = items?.find((i) => i.learning_language === main)?.title;
+  const latest = title ? brief(title) : null;
   return [
     {
       title: "Listen to real phrases",
       line: "Short lines from real speakers, with a Play button",
-      prompt: `Play me three useful everyday ${language} phrases from my library.`,
+      prompt: `Play me three useful everyday ${language}phrases from my library.`,
     },
     {
       title: "Talk about an episode",
-      line: latest,
-      prompt: `Let's talk about my episode "${latest}". Start with the main idea, then the tricky phrases, and play them for me.`,
+      line: latest ?? "The main idea, then the tricky phrases",
+      prompt: `Let's talk about ${latest ? `my episode "${latest}"` : "my newest episode"}. Start with the main idea, then the tricky phrases, and play them for me.`,
     },
     {
       title: "Quiz me on my words",
-      line: `The ${language} words you are learning now`,
-      prompt: `Quiz me on the ${language} words I am learning. One question at a time, and play me a real phrase for each word.`,
+      line: `The ${language}words you are learning now`,
+      prompt: `Quiz me on the ${language}words I am learning. One question at a time, and play me a real phrase for each word.`,
     },
     {
       title: "Make flashcards",
       line: "From the useful phrases in an episode",
-      prompt: `Suggest five useful phrases from "${latest}" for flashcards, and ask me before you add them.`,
+      prompt: `Suggest five useful phrases from ${latest ? `"${latest}"` : "my newest episode"} for flashcards, and ask me before you add them.`,
     },
     {
       title: "See how I am doing",
@@ -493,7 +521,6 @@ export async function whatsPossible(
     () => null,
   );
   const guide = { type: "text" as const, text: GUIDES.overview.body };
-  if (!library) return { content: [guide] };
   const choices = startChoices(library, origin);
   return {
     content: [
@@ -512,9 +539,10 @@ export async function whatsPossible(
     structuredContent: {
       view: "start",
       title: "What would you like to do?",
-      line: library.length
-        ? "Click on one, or just ask in your own words."
-        : "Let's get you something to listen to.",
+      line:
+        library?.length === 0
+          ? "Let's get you something to listen to."
+          : "Click on one, or just ask in your own words.",
       choices,
     },
   };

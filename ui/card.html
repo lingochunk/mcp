@@ -50,7 +50,8 @@
     font: inherit; font-size: 14px; font-weight: 600; color: var(--accent-ink);
   }
   .link:hover { text-decoration: underline; }
-  .note { margin: 6px 0 0; font-size: 14px; }
+  .note { margin: 6px 0 0; font-size: 14px; overflow-wrap: anywhere; }
+  .note.inset { margin: 0; padding: 0 16px 12px; }
   .choice {
     display: block; width: 100%; min-height: 56px; padding: 10px 16px; border: 0;
     background: none; color: inherit; font: inherit; text-align: left; cursor: pointer;
@@ -132,6 +133,13 @@
     return header;
   }
 
+  function noteLine() {
+    const note = el("p", "note");
+    note.hidden = true;
+    note.setAttribute("role", "status");
+    return note;
+  }
+
   function linkButton(label, onClick) {
     const button = el("button", "link", label);
     button.type = "button";
@@ -139,15 +147,32 @@
     return button;
   }
 
-  const open = (url) =>
-    /^https:\/\//i.test(url) && request("ui/open-link", { url }).catch(() => {});
+  // A chat may refuse to open a link or to take a message (or ask first), so
+  // the words or the address then stand in the card, ready to copy.
+  const tell = (note, text) => {
+    note.textContent = text;
+    note.hidden = false;
+  };
+  const accepted = (result) => {
+    if (result && result.isError) throw new Error("refused");
+  };
+  const open = (url, note) => {
+    if (!/^https?:\/\//i.test(url)) return;
+    note.hidden = true;
+    request("ui/open-link", { url }).then(accepted)
+      .catch(() => tell(note, `The link did not open. Copy it: ${url}`));
+  };
   // Words from an episode go into the chat short and on one line.
   const quote = (text, max) => {
     const line = String(text).replace(/\s+/g, " ").trim();
     return `"${line.length > max ? `${line.slice(0, max - 1)}…` : line}"`;
   };
-  const say = (text) =>
-    request("ui/message", { role: "user", content: [{ type: "text", text }] }).catch(() => {});
+  const say = (text, note) => {
+    note.hidden = true;
+    request("ui/message", { role: "user", content: [{ type: "text", text }] })
+      .then(accepted)
+      .catch(() => tell(note, `Type this in the chat: ${text}`));
+  };
 
   // --- Playing: one sound at a time, each clip fetched once -----------------
   const PLAY = "M8 5.1v13.8c0 .8.9 1.3 1.6.8l10.3-6.9c.6-.4.6-1.2 0-1.6L9.6 4.3C8.9 3.8 8 4.3 8 5.1z";
@@ -186,11 +211,6 @@
   audio.addEventListener("play", () => sounding() && face(current, true));
   audio.addEventListener("pause", () => sounding() && face(current, false));
   audio.addEventListener("ended", () => sounding() && face(current, false));
-
-  function fail(row, message) {
-    row.note.textContent = message;
-    row.note.hidden = false;
-  }
 
   async function clip(row) {
     if (row.src) return row.src;
@@ -231,13 +251,14 @@
         content: [{
           type: "text",
           text: `The user has just listened to: ${quote(row.phrase.text, 300)} ` +
-            `(${quote(row.phrase.title, 120)}, submission ${row.phrase.submission_id}, ` +
+            `(${row.phrase.title ? `${quote(row.phrase.title, 120)}, ` : ""}` +
+            `submission ${row.phrase.submission_id}, ` +
             `sentence ${row.phrase.position}).`,
         }],
       }).catch(() => {});
     } catch (error) {
       if (current === row) {
-        fail(row, error && error.name === "NotAllowedError"
+        tell(row.note, error && error.name === "NotAllowedError"
           ? "The sound is ready. Click on Play again."
           : error && error.said ? error.message : "The sound did not play. Click on Play to try again.");
       }
@@ -257,10 +278,9 @@
       text.lang = phrase.lang || "";
       words.append(text);
       if (phrase.translation) words.append(el("p", "translation", phrase.translation));
-      words.append(el("p", "source", phrase.credit || phrase.title));
-      const row = { phrase, note: el("p", "note"), button: el("button", "play") };
-      row.note.hidden = true;
-      row.note.setAttribute("role", "status");
+      const source = phrase.credit || phrase.title;
+      if (source) words.append(el("p", "source", source));
+      const row = { phrase, note: noteLine(), button: el("button", "play") };
       if (phrase.playable) {
         row.button.type = "button";
         row.button.addEventListener("click", () => toggle(row));
@@ -269,11 +289,13 @@
       }
       const links = el("div", "links");
       if (!phrase.playable && phrase.watch_url) {
-        links.append(linkButton("Watch on YouTube", () => open(phrase.watch_url)));
+        links.append(linkButton("Watch on YouTube", () => open(phrase.watch_url, row.note)));
+      } else if (phrase.credit_url) {
+        links.append(linkButton("See the source", () => open(phrase.credit_url, row.note)));
       }
       links.append(
-        linkButton("Explain this", () => say(`Explain this phrase to me: ${quote(phrase.text, 300)}`)),
-        linkButton("Open in LingoChunk", () => open(phrase.app_url)),
+        linkButton("Explain this", () => say(`Explain this phrase to me: ${quote(phrase.text, 300)}`, row.note)),
+        linkButton("Open in LingoChunk", () => open(phrase.app_url, row.note)),
       );
       words.append(row.note, links);
       item.append(words);
@@ -290,20 +312,25 @@
       const button = el("button", "choice");
       button.type = "button";
       button.append(el("b", "", choice.title), el("span", "", choice.line));
+      const note = noteLine();
+      note.classList.add("inset");
       button.addEventListener("click", () =>
-        choice.url ? open(choice.url) : say(choice.prompt));
-      item.append(button);
+        choice.url ? open(choice.url, note) : say(choice.prompt, note));
+      item.append(button, note);
       list.append(item);
     }
     card.replaceChildren(heading(data.title, data.line), list);
   }
 
   function draw(result) {
-    const data = result && result.structuredContent;
-    if (!data) return;
-    if (data.view === "phrases" && data.phrases.length) drawPhrases(data);
+    if (!result) return;
+    const data = result.structuredContent || {};
+    if (data.view === "phrases") drawPhrases(data);
     else if (data.view === "start") drawStart(data);
-    else return;
+    else {
+      card.replaceChildren(heading(data.title || "That did not work",
+        data.line || "Ask for it again in the chat."));
+    }
     card.hidden = false;
     measure();
   }
