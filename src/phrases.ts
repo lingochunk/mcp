@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
@@ -7,8 +8,12 @@ import { GUIDES } from "./generated/guides.js";
 
 /** The card both play_phrases and whats_possible draw in clients that support
  *  MCP Apps (ChatGPT, Claude, VS Code, ...). A client without that support
- *  ignores the `_meta` below and uses the text of the answer. */
-export const CARD_URI = "ui://lingochunk/card.html";
+ *  ignores the `_meta` below and uses the text of the answer.
+ *  A client may keep a card by its address, so a changed card gets a new one. */
+export const CARD_URI = `ui://lingochunk/card-${createHash("sha256")
+  .update(CARD_HTML)
+  .digest("hex")
+  .slice(0, 8)}.html`;
 const CARD_MIME = "text/html;profile=mcp-app";
 
 /** Points a tool at the card. "openai/outputTemplate" is the older ChatGPT

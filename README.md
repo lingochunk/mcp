@@ -48,7 +48,7 @@ decide when to ask.
 | `lookup_word` | `vocab:read` | One word: your own context plus a shared-lexicon gender/CEFR fallback. Grounds an LLM's guesses. |
 | `list_library` | `content:read` | Your ready-to-study episodes (own + followed collections), cursor-paginated. |
 | `get_transcript` | `content:read` | A submission's timestamped sentences + translations, sliceable by sentence or time range. Answers in pages that fit one tool result (`next_from_sentence` says where the next starts); `detail='full'` adds the ids the annotation tools anchor to. |
-| `get_audio_url` | `content:read` | A short-lived presigned URL to the full native audio (Range-capable). |
+| `get_audio_url` | `content:read` | A short-lived presigned URL to the full native audio (Range-capable), and `app_url`, the link to give to a person. |
 | `search_examples` | `content:read` | Example sentences across your library, by word (`lemma`) or text (`q`). A capped sample, not exhaustive. |
 | `play_phrases` | `content:read` | Up to six phrases from your library, by word or by exact sentence, on a card with a Play button each: the real speaker, inside the chat. A YouTube phrase opens on YouTube instead. Clients without cards get the text and links. |
 | `get_phrase_audio` | `content:read` | One phrase's sound, fetched by that card when you click on Play. Not for the assistant. |
