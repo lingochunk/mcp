@@ -6529,7 +6529,7 @@
           "label"
         ],
         "title": "CoachNoteBlock",
-        "description": "A teacher's spoken tip on a clip (LINGOCHUNK-641, Coach Dave's course).\n\nThe teacher explains a hard line slowly in their own recording\n(``recording``, a window into another episode of the lesson's owner), and\n``listen_again`` then plays the speaker's real, fast version from the\nlesson's own source. ``label`` names the teacher (\"Coach Dave\"); ``text``\nis the written tip in the ``ProseBlock`` mini-Markdown subset. The block is\nmaterial, never scored, and the export carries its words only (the\nrecording plays in the app). ``label`` is capped at 24 characters (as\nLINGOCHUNK-640's ``authored_rung_label``) so a translated name still fits\nits tag on a 360px phone.\n\nNaming a recording shares all of it: a viewer of a published lesson can\nhear the whole teacher episode, not only the window (see\n``CoachRecording``), so keep one recording per tip source."
+        "description": "A teacher's spoken tip on a clip.\n\nThe teacher explains a hard line slowly in their own recording\n(``recording``, a window into another episode of the lesson's owner), and\n``listen_again`` then plays the speaker's real, fast version from the\nlesson's own source. ``label`` names the teacher (\"Coach Dave\"); ``text``\nis the written tip in the ``ProseBlock`` mini-Markdown subset. The block is\nmaterial, never scored, and the export carries its words only (the\nrecording plays in the app). ``label`` is capped at 24 characters (as\n``authored_rung_label``) so a translated name still fits\nits tag on a 360px phone.\n\nNaming a recording shares all of it: a viewer of a published lesson can\nhear the whole teacher episode, not only the window (see\n``CoachRecording``), so keep one recording per tip source."
       },
       "CoachRecording": {
         "properties": {
@@ -6560,7 +6560,7 @@
           "end"
         ],
         "title": "CoachRecording",
-        "description": "A [start, end) window into the TEACHER's own episode (LINGOCHUNK-641).\n\nThe teacher records their tip as an ordinary private episode of their own\n(so it has a transcript and word timings) and the coach note plays a\nwindow of it. It is NOT the lesson's source: the own-source bounds checks\n(``block_audio_slices``) leave it out, and the save routes check instead\nthat ``submission_id`` is an episode the LESSON'S OWNER owns and that the\nwindow lies inside it (``lesson_refs.collect_document_ref_errors``).\nViewers of a published lesson reach its audio only through the collection\nroute that re-checks the live document names it.\n\nThe window is what the lesson PLAYS, not an access boundary: the route\nserves the recording episode's whole audio (ruled 17 November 2026). So\nthe contract is one teacher recording per tip source: anyone who can open\na lesson that names a recording can hear ALL of that recording, and\ncontent that must stay separate goes in separate recordings."
+        "description": "A [start, end) window into the TEACHER's own episode.\n\nThe teacher records their tip as an ordinary private episode of their own\n(so it has a transcript and word timings) and the coach note plays a\nwindow of it. It is NOT the lesson's source: the own-source bounds checks\n(``block_audio_slices``) leave it out, and the save routes check instead\nthat ``submission_id`` is an episode the LESSON'S OWNER owns and that the\nwindow lies inside it (``lesson_refs.collect_document_ref_errors``).\nViewers of a published lesson reach its audio only through the collection\nroute that re-checks the live document names it.\n\nThe window is what the lesson PLAYS, not an access boundary: the route\nserves the recording episode's whole audio. So\nthe contract is one teacher recording per tip source: anyone who can open\na lesson that names a recording can hear ALL of that recording, and\ncontent that must stay separate goes in separate recordings."
       },
       "CollectionListV1": {
         "properties": {
@@ -6713,7 +6713,7 @@
           "of"
         ],
         "title": "CourseDay",
-        "description": "Where a lesson sits in a course (LINGOCHUNK-646): day ``number`` of\n``of``. Its presence is what makes a lesson a course day; every lesson\nwithout it renders exactly as before."
+        "description": "Where a lesson sits in a course: day ``number`` of\n``of``. Its presence is what makes a lesson a course day; every lesson\nwithout it renders exactly as before."
       },
       "CourseListV1": {
         "properties": {
@@ -8251,7 +8251,7 @@
           "prompt"
         ],
         "title": "ExerciseProductionBlock",
-        "description": "Free production with a blurred model answer.\n\n``model_answer`` is optional (LINGOCHUNK-646): absent, the block is a\nreflection with no answer to compare (a course day's closing \"what did\nyou notice?\" line). Every lesson writer still provides one."
+        "description": "Free production with a blurred model answer.\n\n``model_answer`` is optional: absent, the block is a\nreflection with no answer to compare (a course day's closing \"what did\nyou notice?\" line). Every lesson writer still provides one."
       },
       "ExerciseShadowBlock": {
         "properties": {
@@ -9995,7 +9995,7 @@
           "template"
         ],
         "title": "IslandBuilderBlock",
-        "description": "The learner writes their own island (LINGOCHUNK-129, ruling R4).\n\nONE block with a level-gated opening ``mode``: ``template`` (fill the\nframe: persona one's island with each frame's slots as gaps, below B1)\nor ``free`` (write it yourself with the frames as tap-to-insert chips,\nfrom B1). Either way the learner may switch, the text goes through one\ncheck, and the checked island can be given a voice (a text import of\nthe learner's own).\n\nThe WRITER never emits this block: the production worker inserts it\ninto an island set's lesson, before the review, so ``title`` and\n``instruction`` carry the server's fixed copy. ``submission_id`` names\nthe island set the lesson belongs to; the check and voice routes verify\nthat the caller owns it and read the frames from it, so the client\nnever sends frames. It is not an exercise shape (no \"More practice\"),\nis never scored, and is left out of the offline export."
+        "description": "The learner writes their own island.\n\nONE block with a level-gated opening ``mode``: ``template`` (fill the\nframe: persona one's island with each frame's slots as gaps, below B1)\nor ``free`` (write it yourself with the frames as tap-to-insert chips,\nfrom B1). Either way the learner may switch, the text goes through one\ncheck, and the checked island can be given a voice (a text import of\nthe learner's own).\n\nThe WRITER never emits this block: the production worker inserts it\ninto an island set's lesson, before the review, so ``title`` and\n``instruction`` carry the server's fixed copy. ``submission_id`` names\nthe island set the lesson belongs to; the check and voice routes verify\nthat the caller owns it and read the frames from it, so the client\nnever sends frames. It is not an exercise shape (no \"More practice\"),\nis never scored, and is left out of the offline export."
       },
       "IslandFrame": {
         "properties": {
