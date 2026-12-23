@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
-import type { LingoChunkClient } from "./client.js";
+import { ApiError, type LingoChunkClient } from "./client.js";
 import { CARD_HTML } from "./generated/card.js";
 import { GUIDES } from "./generated/guides.js";
 
@@ -52,6 +52,9 @@ interface SearchHit {
   end: number;
   lang?: string | null;
   credit?: Credit | null;
+  /** The line's moment on YouTube; set for every YouTube episode, a
+   *  learner's own pasted video included, which carries no credit. */
+  source_url?: string | null;
 }
 
 interface Slice {
@@ -87,8 +90,21 @@ export interface Phrase {
 
 const seconds = (value: number): number => Math.round(value * 100) / 100;
 
+/** A title or line from someone's episode, before it goes into words said in
+ *  the chat: one line, and short, so that a long text cannot pose as
+ *  instructions of its own. */
+export function brief(text: string, max = 120): string {
+  const line = text.replace(/\s+/g, " ").trim();
+  return line.length > max ? `${line.slice(0, max - 1).trimEnd()}…` : line;
+}
+
+/** Only a web address ever becomes a link. */
+function webUrl(url: string | null | undefined): string | null {
+  return url && /^https:\/\//i.test(url) ? url : null;
+}
+
 function toPhrase(hit: SearchHit, origin: string): Phrase {
-  const youtube = hit.credit?.playback === YOUTUBE_ONLY;
+  const youtube = hit.credit?.playback === YOUTUBE_ONLY || Boolean(hit.source_url);
   return {
     submission_id: hit.submission.id,
     position: hit.position,
@@ -101,7 +117,7 @@ function toPhrase(hit: SearchHit, origin: string): Phrase {
     playable: !youtube,
     credit: hit.credit?.text ?? null,
     watch_url: youtube
-      ? (hit.credit?.moment?.url ?? hit.credit?.video_url ?? null)
+      ? webUrl(hit.credit?.moment?.url ?? hit.source_url ?? hit.credit?.video_url)
       : null,
     app_url:
       `${origin}/submissions/${encodeURIComponent(hit.submission.id)}` +
@@ -153,7 +169,21 @@ async function findPhrases(
   // such as "obwohl" are in the transcripts and not in the word list.
   let hits = find.includes(" ") ? [] : await search("lemma");
   if (hits.length < limit) hits = [...hits, ...(await search("q"))];
-  return pickHits(hits, limit);
+  return Promise.all(pickHits(hits, limit).map((hit) => markYoutube(client, hit)));
+}
+
+/** A search hit says it is from YouTube only through its credit, and a video
+ *  the learner pasted has none. Its transcript line does say, so ask, rather
+ *  than show a Play button the API would refuse. */
+async function markYoutube(
+  client: LingoChunkClient,
+  hit: SearchHit,
+): Promise<SearchHit> {
+  if (hit.credit) return hit;
+  const [line] = await readLines(client, [
+    { submission_id: hit.submission.id, position: hit.position },
+  ]).catch(() => []);
+  return line ? { ...hit, source_url: line.source_url } : hit;
 }
 
 async function readLines(
@@ -203,6 +233,25 @@ function phrasesText(phrases: Phrase[]): string {
     "about them and ask what the user heard. In a client without cards, " +
     "give each phrase with its link."
   );
+}
+
+/** Why a phrase did not play, for the learner: the card shows it under the
+ *  phrase, so it holds no status, code or server text. */
+function soundProblem(err: unknown): string {
+  if (err instanceof ApiError) {
+    if (err.status === 429) {
+      const minutes = Math.ceil((err.retryAfter ?? 3600) / 60);
+      return (
+        "You have played a lot of phrases this hour. Try again in " +
+        `${minutes} ${minutes === 1 ? "minute" : "minutes"}.`
+      );
+    }
+    if (err.status === 401) return "LingoChunk is no longer connected. Connect it again.";
+    if (err.status >= 400 && err.status < 500) {
+      return "This phrase cannot play here. Open it in LingoChunk.";
+    }
+  }
+  return "The sound did not arrive. Click on Play to try again.";
 }
 
 /** What went wrong, for the model. */
@@ -306,7 +355,7 @@ export function registerPhrasePlayer(
           content: [{ type: "text", text: phrasesText(phrases) }],
           structuredContent: {
             view: "phrases",
-            title: find && !lines ? `Real phrases with “${find}”` : "Listen",
+            title: find && !lines ? `Real phrases with “${brief(find, 60)}”` : "Listen",
             line: "Real speakers from your library",
             phrases,
           },
@@ -337,10 +386,13 @@ export function registerPhrasePlayer(
       },
     },
     async ({ submission_id, start, end }) => {
+      if (!(start < end) || end - start > MAX_CLIP_SECONDS) {
+        return {
+          content: [{ type: "text", text: "This phrase is too long to play here." }],
+          isError: true,
+        };
+      }
       try {
-        if (!(start < end) || end - start > MAX_CLIP_SECONDS) {
-          throw new Error("A phrase must be longer than 0 and at most 60 seconds.");
-        }
         const clip = await client.getAudioClip(submission_id, start, end);
         return {
           content: [{ type: "text", text: "Sound sent to the card." }],
@@ -350,7 +402,7 @@ export function registerPhrasePlayer(
           },
         };
       } catch (err) {
-        return errorResult(err);
+        return { content: [{ type: "text", text: soundProblem(err) }], isError: true };
       }
     },
   );
@@ -398,7 +450,9 @@ export function startChoices(items: LibraryItem[], origin: string): Choice[] {
     ];
   }
   const language = languageName(mainLanguage(items));
-  const latest = items.find((i) => i.learning_language === mainLanguage(items))!.title;
+  const latest = brief(
+    items.find((i) => i.learning_language === mainLanguage(items))!.title,
+  );
   return [
     {
       title: "Listen to real phrases",

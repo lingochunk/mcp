@@ -24,8 +24,8 @@ required, everything happens by talking to an AI assistant.
 
 ## What it gives an agent
 
-Forty-six tools (forty-four on the hosted server, which cannot read or write
-files on your computer). Twenty-one read from your account; twenty-one write
+Forty-eight tools (forty-six on the hosted server, which cannot read or write
+files on your computer). Twenty-three read from your account; twenty-one write
 to it, ten of them able to replace or delete something; four help you compose
 and store nothing: `whats_possible` answers "what can I do here?" with a
 short menu and an example prompt per area, `get_authoring_guide` serves the
@@ -43,13 +43,15 @@ decide when to ask.
 
 | Tool | Scope | What it does |
 |---|---|---|
-| `whats_possible` | none | The quick tour: every area this connection covers (discuss, vocabulary, lessons, courses, cards, languages, creator notes, publishing), one example prompt each. The agent answers short and offers to go deeper per area. |
+| `whats_possible` | none | The quick tour: every area this connection covers (discuss, vocabulary, lessons, courses, cards, languages, creator notes, publishing), one example prompt each. The agent answers short and offers to go deeper per area. In ChatGPT, Claude and other clients that draw MCP Apps cards it is a menu to click on, made from your own library. |
 | `get_vocabulary` | `vocab:read` | Your vocabulary, aggregated per word with FSRS maturity (known/learning/new/due). Filterable; incremental sync via `since` + `cursor` (additive-only, so full-resync periodically). |
 | `lookup_word` | `vocab:read` | One word: your own context plus a shared-lexicon gender/CEFR fallback. Grounds an LLM's guesses. |
 | `list_library` | `content:read` | Your ready-to-study episodes (own + followed collections), cursor-paginated. |
 | `get_transcript` | `content:read` | A submission's timestamped sentences + translations, sliceable by sentence or time range. Answers in pages that fit one tool result (`next_from_sentence` says where the next starts); `detail='full'` adds the ids the annotation tools anchor to. |
 | `get_audio_url` | `content:read` | A short-lived presigned URL to the full native audio (Range-capable). |
 | `search_examples` | `content:read` | Example sentences across your library, by word (`lemma`) or text (`q`). A capped sample, not exhaustive. |
+| `play_phrases` | `content:read` | Up to six phrases from your library, by word or by exact sentence, on a card with a Play button each: the real speaker, inside the chat. A YouTube phrase opens on YouTube instead. Clients without cards get the text and links. |
+| `get_phrase_audio` | `content:read` | One phrase's sound, fetched by that card when you click on Play. Not for the assistant. |
 | `get_audio_clip` | `content:read` | Cuts a short native-audio snippet, **saves it to a local file**, and returns `{path, media_type, size_bytes}` for embedding in lessons. Local server only. |
 | `get_study_stats` | `stats:read` | Your study record: today against your daily goal, the streak, lifetime totals, a day-by-day window and your study settings. |
 | `upload_episode` | `submissions:write` | Uploads an audio or video file **from your computer** for processing (optionally into a collection you own). Retrying the same file with the same settings within a day returns the first upload instead of a second charge. Local server only; needs Node.js 20 or later. |

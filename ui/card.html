@@ -139,7 +139,13 @@
     return button;
   }
 
-  const open = (url) => request("ui/open-link", { url }).catch(() => {});
+  const open = (url) =>
+    /^https:\/\//i.test(url) && request("ui/open-link", { url }).catch(() => {});
+  // Words from an episode go into the chat short and on one line.
+  const quote = (text, max) => {
+    const line = String(text).replace(/\s+/g, " ").trim();
+    return `"${line.length > max ? `${line.slice(0, max - 1)}…` : line}"`;
+  };
   const say = (text) =>
     request("ui/message", { role: "user", content: [{ type: "text", text }] }).catch(() => {});
 
@@ -196,7 +202,7 @@
     const sound = result && result.structuredContent;
     if (!sound || !sound.data || result.isError) {
       const said = result && (result.content || []).find((c) => c.type === "text");
-      throw new Error(said ? said.text : "This phrase has no sound.");
+      throw Object.assign(new Error(said ? said.text : "This phrase has no sound."), { said: true });
     }
     row.src = `data:${sound.media_type};base64,${sound.data}`;
     return row.src;
@@ -224,8 +230,8 @@
       request("ui/update-model-context", {
         content: [{
           type: "text",
-          text: `The user has just listened to: "${row.phrase.text}" ` +
-            `(${row.phrase.title}, submission ${row.phrase.submission_id}, ` +
+          text: `The user has just listened to: ${quote(row.phrase.text, 300)} ` +
+            `(${quote(row.phrase.title, 120)}, submission ${row.phrase.submission_id}, ` +
             `sentence ${row.phrase.position}).`,
         }],
       }).catch(() => {});
@@ -233,7 +239,7 @@
       if (current === row) {
         fail(row, error && error.name === "NotAllowedError"
           ? "The sound is ready. Click on Play again."
-          : `The sound did not play. ${(error && error.message) || ""}`);
+          : error && error.said ? error.message : "The sound did not play. Click on Play to try again.");
       }
     } finally {
       row.button.removeAttribute("aria-busy");
@@ -266,7 +272,7 @@
         links.append(linkButton("Watch on YouTube", () => open(phrase.watch_url)));
       }
       links.append(
-        linkButton("Explain this", () => say(`Explain this phrase to me: "${phrase.text}"`)),
+        linkButton("Explain this", () => say(`Explain this phrase to me: ${quote(phrase.text, 300)}`)),
         linkButton("Open in LingoChunk", () => open(phrase.app_url)),
       );
       words.append(row.note, links);
