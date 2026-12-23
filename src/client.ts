@@ -312,6 +312,9 @@ export type QueryValue = string | number | boolean | undefined | null;
 export const REQUEST_TIMEOUT_MS = 30_000;
 /** An upload sends the whole file: allow it far longer than a read. */
 export const UPLOAD_TIMEOUT_MS = 15 * 60_000;
+/** A clip over the caller's size limit, refused before its body is read. */
+export class ClipTooLargeError extends Error {}
+
 /** Refuse to buffer a clip larger than this (a runaway or wrong endpoint). */
 export const MAX_CLIP_BYTES = 25 * 1024 * 1024;
 /** Never read more than this much of an error body into the message. */
@@ -800,6 +803,7 @@ export class LingoChunkClient {
     submissionId: string,
     start: number,
     end: number,
+    maxBytes: number = MAX_CLIP_BYTES,
   ): Promise<AudioClip> {
     const res = await fetch(
       this.buildUrl(`/submissions/${encodeURIComponent(submissionId)}/clip`, {
@@ -819,8 +823,9 @@ export class LingoChunkClient {
     // so a Content-Length past the cap means a wrong/overlong request. Reject
     // before reading the body into memory.
     const declared = Number(res.headers.get("content-length"));
-    if (Number.isFinite(declared) && declared > MAX_CLIP_BYTES) {
-      throw new Error(
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      await res.body?.cancel();
+      throw new ClipTooLargeError(
         `Clip is too large (${Math.round(declared / (1024 * 1024))} MB); ` +
           "request a shorter time range.",
       );

@@ -42,7 +42,9 @@ the LingoChunk MCP server (see the plugin README) and stop.
      and mention whether the user is already learning it (from `get_vocabulary`)
      rather than guessing. Prioritise `learning`/`new` words; do not dwell on
      words `get_vocabulary(status=known)` shows they have mastered.
-   - Offer to play a bit: `get_audio_url` streams the passage, but not on a
+   - Offer to play a bit: `play_phrases` with the exact `lines` puts them on a
+     card with a Play button, where the tool is offered and the client draws
+     cards; else `get_audio_url` streams the passage, but not on a
      YouTube episode (its sentences carry `source_url`, or its
      `credit.playback` is `youtube_embed_only`): it plays only in YouTube's
      own player, in the app, and the API refuses it. On a local/plugin setup

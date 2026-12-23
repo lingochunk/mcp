@@ -10,6 +10,7 @@ import type { HttpConfig } from "./config.js";
 import { LingoChunkClient } from "./client.js";
 import { registerTools } from "./tools.js";
 import { registerPrompts } from "./prompts.js";
+import { SERVER_INSTRUCTIONS } from "./phrases.js";
 
 /** Options for the hosted (Streamable HTTP) server. */
 export interface HttpServerOptions extends HttpConfig {
@@ -206,8 +207,17 @@ async function handle(
     token,
     clipDir: "",
   });
-  const server = new McpServer({ name: "lingochunk", version: options.version });
-  registerTools(server, client, { baseUrl: options.baseUrl, token, clipDir: "" }, "remote");
+  const server = new McpServer(
+    { name: "lingochunk", version: options.version },
+    { instructions: SERVER_INSTRUCTIONS },
+  );
+  registerTools(
+    server,
+    client,
+    { baseUrl: options.baseUrl, token, clipDir: "" },
+    "remote",
+    options.publicOrigin,
+  );
   registerPrompts(server);
 
   const transport = new StreamableHTTPServerTransport({

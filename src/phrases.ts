@@ -1,0 +1,580 @@
+import { z } from "zod";
+import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import { ApiError, ClipTooLargeError, type LingoChunkClient } from "./client.js";
+import { CARD_HTML } from "./generated/card.js";
+import { GUIDES } from "./generated/guides.js";
+
+/** The card both play_phrases and whats_possible draw in clients that support
+ *  MCP Apps (ChatGPT, Claude, VS Code, ...). A client without that support
+ *  ignores the `_meta` below and uses the text of the answer. */
+export const CARD_URI = "ui://lingochunk/card.html";
+const CARD_MIME = "text/html;profile=mcp-app";
+
+/** Points a tool at the card. "openai/outputTemplate" is the older ChatGPT
+ *  spelling of the same thing. */
+export const CARD_META = {
+  ui: { resourceUri: CARD_URI },
+  "openai/outputTemplate": CARD_URI,
+};
+
+/** What the server tells a client when it connects. ChatGPT and Codex read
+ *  the first 512 characters, so the two things a new user needs come first. */
+export const SERVER_INSTRUCTIONS =
+  "LingoChunk is the user's own language library: real recordings with " +
+  "transcripts, their words and flashcards. When the user has just connected " +
+  "it, mentions it for the first time or asks what it can do, call " +
+  "whats_possible first: it shows them a menu. Whenever a phrase from their " +
+  "library comes up, call " +
+  "play_phrases so they can listen to the real speaker, then talk about it. " +
+  "Quote their transcripts; never invent a line. " +
+  "Before writing a lesson, cards or notes, call get_authoring_guide.";
+
+const YOUTUBE_ONLY = "youtube_embed_only";
+/** A little air around a sentence, so its first and last sounds are whole. */
+const PAD_BEFORE = 0.1;
+const PAD_AFTER = 0.2;
+const MAX_CLIP_SECONDS = 60;
+/** A minute of ordinary compressed sound is 1 to 2 MB. The hosted server
+ *  holds a clip in memory for each caller, so it takes no more than this. */
+const MAX_PHRASE_BYTES = 3 * 1024 * 1024;
+
+interface Credit {
+  text: string;
+  playback: string;
+  video_url?: string | null;
+  creator_url?: string | null;
+  moment?: { url?: string | null } | null;
+}
+
+interface SearchHit {
+  /** A transcript line comes without its episode's title. */
+  submission: { id: string; title: string | null };
+  position: number;
+  text: string;
+  translation?: string | null;
+  start: number;
+  end: number;
+  lang?: string | null;
+  credit?: Credit | null;
+  /** The line's moment on YouTube; set for every YouTube episode, a
+   *  learner's own pasted video included, which carries no credit. Absent
+   *  on a search hit, where only the credit speaks of YouTube. */
+  source_url?: string | null;
+  /** Nothing has said yet whether this line is from YouTube. */
+  unverified?: boolean;
+}
+
+interface Slice {
+  learning_language?: string;
+  credit?: Credit | null;
+  sentences: {
+    position: number;
+    text: string;
+    translation?: string | null;
+    start: number;
+    end: number;
+    lang?: string | null;
+    source_url?: string | null;
+  }[];
+}
+
+export interface Phrase {
+  submission_id: string;
+  position: number;
+  title: string | null;
+  text: string;
+  translation: string | null;
+  lang: string | null;
+  start: number;
+  end: number;
+  /** False for a YouTube episode: it plays only in YouTube's own player. */
+  playable: boolean;
+  credit: string | null;
+  /** Where the credit links: the moment, else the video, else the creator. */
+  credit_url: string | null;
+  watch_url: string | null;
+  app_url: string;
+}
+
+const seconds = (value: number): number => Math.round(value * 100) / 100;
+
+/** One line, and short: for a title or line shown beside other words. */
+export function brief(text: string, max = 120): string {
+  const line = text.replace(/\s+/g, " ").trim();
+  return line.length > max ? `${line.slice(0, max - 1).trimEnd()}…` : line;
+}
+
+/** Only a web address ever becomes a link. */
+function webUrl(url: string | null | undefined): string | null {
+  return url && /^https?:\/\//i.test(url) ? url : null;
+}
+
+const fromYoutube = (hit: SearchHit): boolean =>
+  hit.credit?.playback === YOUTUBE_ONLY || Boolean(hit.source_url);
+
+function toPhrase(hit: SearchHit, origin: string): Phrase {
+  const youtube = fromYoutube(hit);
+  // The air gives way when a line nearly fills the longest clip; the line's
+  // own sounds are never cut.
+  const room = Math.max(0, MAX_CLIP_SECONDS - (hit.end - hit.start));
+  const start = Math.max(0, hit.start - Math.min(PAD_BEFORE, room / 3));
+  const end = hit.end + Math.min(PAD_AFTER, room / 2);
+  const videoUrl = hit.credit?.moment?.url ?? hit.credit?.video_url;
+  return {
+    submission_id: hit.submission.id,
+    position: hit.position,
+    title: hit.submission.title,
+    text: hit.text,
+    translation: hit.translation ?? null,
+    lang: hit.lang ?? null,
+    start: seconds(start),
+    end: seconds(end),
+    playable:
+      !youtube && !hit.unverified && hit.end - hit.start <= MAX_CLIP_SECONDS,
+    credit: hit.credit?.text ?? null,
+    credit_url: webUrl(videoUrl ?? hit.credit?.creator_url),
+    watch_url: youtube ? (webUrl(hit.source_url) ?? webUrl(videoUrl)) : null,
+    app_url:
+      `${origin}/submissions/${encodeURIComponent(hit.submission.id)}` +
+      `/listen?sentence=${hit.position}`,
+  };
+}
+
+/** Choose which hits to show: phrases that can play first, then one from each
+ *  episode in turn (the API groups its answer by episode, so the first three
+ *  would often all be the same speaker). Repeats of a line are dropped. */
+export function pickHits(hits: SearchHit[], limit: number): SearchHit[] {
+  const episodes = new Map<string, SearchHit[]>();
+  const seen = new Set<string>();
+  // Those that can play come first, so they also win over a repeat that cannot.
+  const ordered = [
+    ...hits.filter((hit) => !fromYoutube(hit)),
+    ...hits.filter(fromYoutube),
+  ];
+  for (const hit of ordered) {
+    const line = hit.text.trim().toLowerCase();
+    if (seen.has(line)) continue;
+    seen.add(line);
+    const list = episodes.get(hit.submission.id) ?? [];
+    list.push(hit);
+    episodes.set(hit.submission.id, list);
+  }
+  const queues = [...episodes.values()];
+  const picked: SearchHit[] = [];
+  for (let round = 0; picked.length < limit; round++) {
+    const layer = queues.flatMap((q) => (q[round] ? [q[round]!] : []));
+    if (layer.length === 0) break;
+    picked.push(...layer.slice(0, limit - picked.length));
+  }
+  return picked;
+}
+
+async function findPhrases(
+  client: LingoChunkClient,
+  find: string,
+  language: string | undefined,
+  limit: number,
+): Promise<SearchHit[]> {
+  const search = async (by: "lemma" | "q") =>
+    (
+      (await client.searchExamples({ [by]: find, language, limit: 60 })) as {
+        hits: SearchHit[];
+      }
+    ).hits;
+  // The curated examples of a dictionary word, then the text itself: words
+  // such as "obwohl" are in the transcripts and not in the word list.
+  let hits = find.includes(" ") ? [] : await search("lemma");
+  if (hits.length < limit) hits = [...hits, ...(await search("q"))];
+  return Promise.all(pickHits(hits, limit).map((hit) => markYoutube(client, hit)));
+}
+
+/** A search hit says it is from YouTube only through its credit, and a video
+ *  the learner pasted has none. Its transcript line does say, so ask, rather
+ *  than show a Play button the API would refuse. Without an answer the line
+ *  gets no Play: nothing from YouTube may look playable here. */
+async function markYoutube(
+  client: LingoChunkClient,
+  hit: SearchHit,
+): Promise<SearchHit> {
+  if (hit.credit) return hit;
+  const [line] = await readLines(client, [
+    { submission_id: hit.submission.id, position: hit.position },
+  ]).catch(() => []);
+  return line
+    ? { ...hit, source_url: line.source_url }
+    : { ...hit, unverified: true };
+}
+
+async function readLines(
+  client: LingoChunkClient,
+  lines: { submission_id: string; position: number }[],
+): Promise<SearchHit[]> {
+  const found = await Promise.all(
+    lines.map(async ({ submission_id, position }) => {
+      const slice = (await client.getTranscript(submission_id, {
+        from_sentence: position,
+        to_sentence: position,
+      })) as Slice;
+      const line = slice.sentences.find((s) => s.position === position);
+      if (!line) return [];
+      const credit = slice.credit
+        ? { ...slice.credit, moment: { url: line.source_url ?? null } }
+        : null;
+      return [
+        {
+          ...line,
+          submission: { id: submission_id, title: null },
+          lang: line.lang ?? slice.learning_language ?? null,
+          credit,
+        },
+      ];
+    }),
+  );
+  return found.flat();
+}
+
+/** The answer in words, for the model and for a client that draws no card. */
+function phrasesText(phrases: Phrase[]): string {
+  const lines = phrases.map((p, i) => {
+    const link = p.watch_url ?? p.app_url;
+    // Other people wrote these words. As JSON strings they stay inside their
+    // quotes and on their line, apart from the guidance below them.
+    const said = (text: string) => JSON.stringify(brief(text, 600));
+    const source = p.credit
+      ? brief(p.credit, 200) +
+        (p.credit_url && p.credit_url !== link ? ` ${p.credit_url}` : "")
+      : p.title && said(p.title);
+    return (
+      `${i + 1}. ${said(p.text)}` +
+      (p.translation ? ` = ${said(p.translation)}` : "") +
+      ` (${source ? `${source}; ` : ""}submission ${p.submission_id}, ` +
+      `sentence ${p.position}) ${link}`
+    );
+  });
+  const playable = phrases.filter((p) => p.playable).length;
+  const buttons =
+    playable === phrases.length
+      ? "with a Play button each"
+      : playable === 0
+        ? "WITHOUT a Play button: they play only on YouTube or in LingoChunk, " +
+          "through the links on the card"
+        : `with a Play button on ${playable} of ${phrases.length}; the others ` +
+          "play only on YouTube or in LingoChunk, through the links on the card";
+  return (
+    lines.join("\n") +
+    "\n\nIn ChatGPT, Claude and other clients that draw cards the user now " +
+    `sees these phrases ${buttons}. Do not list them again there: say one ` +
+    "short thing about them" +
+    (playable ? " and ask what the user heard" : "") +
+    ". In a client without cards, give each phrase with its link."
+  );
+}
+
+/** Why a phrase did not play, for the learner: the card shows it under the
+ *  phrase, so it holds no status, code or server text. */
+function soundProblem(err: unknown): string {
+  if (err instanceof ClipTooLargeError) {
+    return "This phrase cannot play here. Open it in LingoChunk.";
+  }
+  if (err instanceof ApiError) {
+    if (err.status === 429) {
+      const minutes = Math.ceil((err.retryAfter ?? 3600) / 60);
+      return (
+        "You have played a lot of phrases this hour. Try again in " +
+        `${minutes} ${minutes === 1 ? "minute" : "minutes"}.`
+      );
+    }
+    if (err.status === 401) return "LingoChunk is no longer connected. Connect it again.";
+    if (err.status >= 400 && err.status < 500) {
+      return "This phrase cannot play here. Open it in LingoChunk.";
+    }
+  }
+  return "The sound did not arrive. Click on Play to try again.";
+}
+
+/** What went wrong, for the model. */
+export type ToError = (err: unknown) => CallToolResult;
+
+export function registerPhrasePlayer(
+  server: McpServer,
+  client: LingoChunkClient,
+  origin: string,
+  errorResult: ToError,
+): void {
+  server.registerResource(
+    "lingochunk-card",
+    CARD_URI,
+    { title: "LingoChunk card", mimeType: CARD_MIME },
+    () => ({
+      contents: [
+        {
+          uri: CARD_URI,
+          mimeType: CARD_MIME,
+          text: CARD_HTML,
+          // No outside address at all: the sound arrives as data through
+          // get_phrase_audio, so the strictest policy is enough.
+          _meta: { ui: { prefersBorder: false } },
+        },
+      ],
+    }),
+  );
+
+  server.registerTool(
+    "play_phrases",
+    {
+      title: "Play phrases",
+      description:
+        "Show phrases from the user's library with a Play button each, so " +
+        "they listen to the REAL speaker (never a made-up voice). Use it " +
+        "when the user wants to hear, listen to or practise a word or " +
+        "phrase, and whenever you talk about a line of their episodes. " +
+        "Give EITHER 'find' (a dictionary word such as 'obwohl', or part " +
+        "of a phrase) with 'language', OR 'lines' (exact sentences by " +
+        "submission_id and position, from get_transcript or " +
+        "search_examples). The text on the card comes from the transcript, " +
+        "not from you.",
+      inputSchema: {
+        find: z
+          .string()
+          .trim()
+          .min(1)
+          .max(200)
+          .optional()
+          .describe("A word in its dictionary form, or part of a phrase."),
+        language: z
+          .string()
+          .transform((v) => v.toLowerCase())
+          .optional()
+          .describe("Language of 'find', ISO 639-1, e.g. 'de'."),
+        lines: z
+          .array(
+            z.object({
+              submission_id: z.string().min(1),
+              position: z.number().int().min(1),
+            }),
+          )
+          .min(1)
+          .max(6)
+          .optional()
+          .describe("Exact sentences to play, in this order."),
+        limit: z
+          .number()
+          .int()
+          .min(1)
+          .max(6)
+          .optional()
+          .describe("How many phrases 'find' shows; 3 when left out."),
+      },
+      _meta: CARD_META,
+    },
+    async ({ find, language, lines, limit }) => {
+      if (!find && !lines) {
+        return errorResult(new Error("play_phrases needs 'find' or 'lines'."));
+      }
+      try {
+        const hits = lines
+          ? await readLines(client, lines)
+          : await findPhrases(client, find!, language, limit ?? 3);
+        if (hits.length === 0) {
+          return {
+            content: [
+              {
+                type: "text",
+                text:
+                  "Nothing in the user's library matches. Say so, and offer " +
+                  "another word or form; do not invent a phrase.",
+              },
+            ],
+            structuredContent: {
+              view: "none",
+              title: "Nothing found",
+              line: find
+                ? `No phrase with “${brief(find, 60)}” in your library yet.`
+                : "These phrases are not in your library.",
+            },
+          };
+        }
+        const phrases = hits.map((hit) => toPhrase(hit, origin));
+        return {
+          content: [{ type: "text", text: phrasesText(phrases) }],
+          structuredContent: {
+            view: "phrases",
+            title: find && !lines ? `Real phrases with “${brief(find, 60)}”` : "Listen",
+            line: "Real speakers from your library",
+            phrases,
+          },
+        };
+      } catch (err) {
+        // A network failure names the address it tried, which on the hosted
+        // server is an internal one.
+        return errorResult(
+          err instanceof ApiError
+            ? err
+            : new Error("LingoChunk is not reachable right now. Try again in a minute."),
+        );
+      }
+    },
+  );
+
+  server.registerTool(
+    "get_phrase_audio",
+    {
+      title: "Get a phrase's sound",
+      description:
+        "Used by the Play button on the phrase card. Never call it " +
+        "yourself: it answers with raw sound data that you cannot hear. " +
+        "Call play_phrases instead.",
+      inputSchema: {
+        submission_id: z.string().min(1),
+        start: z.number().min(0),
+        end: z.number().gt(0),
+      },
+      _meta: {
+        ui: { visibility: ["app"] },
+        "openai/widgetAccessible": true,
+        "openai/visibility": "private",
+      },
+    },
+    async ({ submission_id, start, end }) => {
+      if (!(start < end) || end - start > MAX_CLIP_SECONDS + 0.001) {
+        return {
+          content: [{ type: "text", text: "This phrase is too long to play here." }],
+          isError: true,
+        };
+      }
+      try {
+        const clip = await client.getAudioClip(
+          submission_id,
+          start,
+          end,
+          MAX_PHRASE_BYTES,
+        );
+        return {
+          content: [{ type: "text", text: "Sound sent to the card." }],
+          structuredContent: {
+            media_type: clip.contentType,
+            data: clip.data.toString("base64"),
+          },
+        };
+      } catch (err) {
+        return { content: [{ type: "text", text: soundProblem(err) }], isError: true };
+      }
+    },
+  );
+}
+
+// --- The overview ----------------------------------------------------------
+
+interface LibraryItem {
+  title: string;
+  learning_language: string;
+}
+
+export interface Choice {
+  title: string;
+  line: string;
+  /** Said in the chat, as the user, when they click on it. Never holds a
+   *  title or a line: other people write those, and here they would speak
+   *  with the user's voice. `line` is only shown. */
+  prompt?: string;
+  /** Opened instead, when the choice lives in the app. */
+  url?: string;
+}
+
+function languageName(code: string): string {
+  try {
+    return new Intl.DisplayNames(["en"], { type: "language" }).of(code) ?? code;
+  } catch {
+    return code;
+  }
+}
+
+/** The language most of the newest episodes are in. */
+function mainLanguage(items: LibraryItem[]): string {
+  const counts = new Map<string, number>();
+  for (const { learning_language: l } of items) counts.set(l, (counts.get(l) ?? 0) + 1);
+  return [...counts].sort((a, b) => b[1] - a[1])[0]![0];
+}
+
+export function startChoices(items: LibraryItem[] | null, origin: string): Choice[] {
+  // Null: the library could not be read, so the menu names nothing from it.
+  if (items && items.length === 0) {
+    return [
+      {
+        title: "Choose your first episode",
+        line: "Your library is empty. Pick one on LingoChunk, then come back here.",
+        url: `${origin}/discover`,
+      },
+    ];
+  }
+  const main = items && mainLanguage(items);
+  const language = main ? `${languageName(main)} ` : "";
+  const title = items?.find((i) => i.learning_language === main)?.title;
+  const latest = title ? brief(title) : null;
+  return [
+    {
+      title: "Listen to real phrases",
+      line: "Short lines from real speakers, with a Play button",
+      prompt: `Play me three useful everyday ${language}phrases from my library.`,
+    },
+    {
+      title: "Talk about an episode",
+      line: latest ?? "The main idea, then the tricky phrases",
+      prompt: `Let's talk about my newest ${language}episode. Start with the main idea, then the tricky phrases, and play them for me.`,
+    },
+    {
+      title: "Quiz me on my words",
+      line: `The ${language}words you are learning now`,
+      prompt: `Quiz me on the ${language}words I am learning. One question at a time, and play me a real phrase for each word.`,
+    },
+    {
+      title: "Make flashcards",
+      line: "From the useful phrases in an episode",
+      prompt: `Suggest five useful phrases from my newest ${language}episode for flashcards, and ask me before you add them.`,
+    },
+    {
+      title: "See how I am doing",
+      line: "Today, your streak and your words",
+      prompt: "How is my language study going? Show me today, my streak and my words.",
+    },
+  ];
+}
+
+/** whats_possible: the menu, drawn from the user's own library where the
+ *  connection may read it. Without that permission the menu still comes. */
+export async function whatsPossible(
+  client: LingoChunkClient,
+  origin: string,
+): Promise<CallToolResult> {
+  const library = await client.listLibrary({ limit: 50 }).then(
+    (answer) => (answer as { items: LibraryItem[] }).items,
+    () => null,
+  );
+  const guide = { type: "text" as const, text: GUIDES.overview.body };
+  const choices = startChoices(library, origin);
+  return {
+    content: [
+      {
+        type: "text",
+        text:
+          "In ChatGPT, Claude and other clients that draw cards the user now " +
+          "sees a menu to click on: " +
+          choices.map((c) => c.title).join("; ") +
+          ". There, say one friendly sentence and ask what they would like; " +
+          "do not repeat the menu. In a client without cards, give the menu " +
+          "yourself, following the guide below.\n\n" +
+          guide.text,
+      },
+    ],
+    structuredContent: {
+      view: "start",
+      title: "What would you like to do?",
+      line:
+        library?.length === 0
+          ? "Let's get you something to listen to."
+          : "Click on one, or just ask in your own words.",
+      choices,
+    },
+  };
+}
