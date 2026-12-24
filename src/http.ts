@@ -218,6 +218,7 @@ async function handle(
     "remote",
     options.publicOrigin,
     options.mediaOrigin,
+    options.fileHosts,
   );
   registerPrompts(server);
 

@@ -151,12 +151,13 @@ function textOf(result: CallToolResult): string {
 }
 
 describe("tool registration", () => {
-  it("registers all forty-eight tools", () => {
+  it("registers every local tool", () => {
     expect([...tools.keys()].sort()).toEqual(
       [
         "add_card",
         "add_language",
         "commit_language",
+        "correct_transcript",
         "create_annotation",
         "create_course",
         "delete_annotation",
@@ -164,6 +165,7 @@ describe("tool registration", () => {
         "delete_lesson",
         "discard_language_draft",
         "export_anki_deck",
+        "finish_upload",
         "get_audio_clip",
         "get_audio_url",
         "get_authoring_guide",
@@ -179,6 +181,7 @@ describe("tool registration", () => {
         "get_submission_status",
         "get_transcript",
         "get_translation_source",
+        "get_upload",
         "get_vocabulary",
         "list_annotations",
         "list_collections",
@@ -197,6 +200,7 @@ describe("tool registration", () => {
         "resolve_audio",
         "save_lesson",
         "search_examples",
+        "start_upload",
         "submit_lesson_section",
         "update_annotation",
         "update_lesson",
@@ -1516,6 +1520,29 @@ describe("language tools", () => {
     expect(spy).not.toHaveBeenCalled();
   });
 
+  it("put_language_translations corrects a lemma or a part of speech only where one is given", async () => {
+    mockFetch(jsonResponse({ accepted: 1, rejected: [], sentences_drafted: 1, sentence_count: 4 }));
+    const sentence = { position: 0, translation: "He began.", meanings: ["he", "began"] };
+    await call("put_language_translations", {
+      submission_id: "bare1",
+      language: "en",
+      sentences: [{ ...sentence, token_details: [{}, { lemma: "anfangen", pos: "verb" }] }],
+    });
+    // An absent correction is left out, never sent as null: null would read
+    // as an answer about a token nobody looked at.
+    expect(JSON.parse(String(lastInit.body)).sentences[0].token_details).toEqual([
+      { cefr: null, gender: null },
+      { cefr: null, gender: null, lemma: "anfangen", pos: "VERB" },
+    ]);
+    await expect(
+      call("put_language_translations", {
+        submission_id: "bare1",
+        language: "en",
+        sentences: [{ ...sentence, token_details: [{}, { pos: "WORD" }] }],
+      }),
+    ).rejects.toThrow(/pos must be one of/);
+  });
+
   it("put_language_translations rejects an over-long gender client-side", async () => {
     const spy = vi.fn();
     vi.stubGlobal("fetch", spy);
@@ -1552,6 +1579,53 @@ describe("language tools", () => {
       }),
     ).rejects.toThrow();
     expect(spy).not.toHaveBeenCalled();
+  });
+
+  describe("correct_transcript", () => {
+    const corrections = [{ position: 3, text: "Er war recht dumm." }];
+    const api = (job: Record<string, unknown>, started: object = { job_id: "j1", corrected: [3], unchanged: [] }) =>
+      mockFetchEach((url) => {
+        if (url.endsWith("/transcript/corrections")) return jsonResponse(started, 202);
+        if (url.includes("/jobs/")) return jsonResponse(job);
+        return jsonResponse({ sentences: [{ position: 3, text: "Er war recht dumm.", tokens: [] }] });
+      });
+
+    it("waits for the job and answers with the lines' new tokens", async () => {
+      api({ status: "completed" });
+      const payload = JSON.parse(textOf(await call("correct_transcript", { submission_id: "bare1", corrections })));
+      expect(payload).toEqual({
+        status: "completed",
+        corrected: [3],
+        unchanged: [],
+        sentences: [{ position: 3, text: "Er war recht dumm.", tokens: [] }],
+      });
+      expect(allUrls).toEqual([
+        "https://api.test/api/v1/submissions/bare1/transcript/corrections",
+        "https://api.test/api/v1/jobs/j1",
+        "https://api.test/api/v1/submissions/bare1/translation-source?positions=3",
+      ]);
+    });
+
+    it("says when nothing had to change, without a job to wait for", async () => {
+      api({}, { job_id: null, corrected: [], unchanged: [3] });
+      const payload = JSON.parse(textOf(await call("correct_transcript", { submission_id: "bare1", corrections })));
+      expect(payload).toMatchObject({ status: "completed", corrected: [], unchanged: [3] });
+      expect(allUrls).toHaveLength(1);
+    });
+
+    it("says that a failed job changed nothing", async () => {
+      api({ status: "failed", error: "A line changed meanwhile." });
+      const payload = JSON.parse(textOf(await call("correct_transcript", { submission_id: "bare1", corrections })));
+      expect(payload).toMatchObject({ status: "failed", error: "A line changed meanwhile." });
+      expect(payload.message).toContain("Nothing was changed");
+    });
+
+    it("points to the app once the meanings are committed", async () => {
+      mockFetch(jsonResponse({ detail: "Locked.", code: "transcript_locked" }, 409));
+      const result = await call("correct_transcript", { submission_id: "bare1", corrections });
+      expect(result.isError).toBe(true);
+      expect(textOf(result)).toContain("corrected in the LingoChunk app");
+    });
   });
 
   it("commit_language polls the apply job then resolves the sibling id", async () => {

@@ -115,6 +115,13 @@ describe("hosted HTTP server", () => {
       expect(audioUrl?.description).not.toMatch(/get_audio_clip/);
       const library = tools.find((t) => t.name === "list_library");
       expect(library?.description).not.toMatch(/get_audio_clip/);
+      // ChatGPT hands a file over only to an argument named here, whose
+      // schema declares all four of its fields.
+      const upload = tools.find((t) => t.name === "start_upload");
+      expect(upload?._meta?.["openai/fileParams"]).toEqual(["file"]);
+      const file = (upload?.inputSchema.properties as Record<string, Record<string, object>>).file!;
+      expect(Object.keys(file.properties!).sort()).toEqual(["download_url", "file_id", "file_name", "mime_type"]);
+      expect([...(file.required as unknown as string[])].sort()).toEqual(["download_url", "file_id"]);
     } finally {
       await client.close();
     }
@@ -139,6 +146,7 @@ describe("hosted HTTP server", () => {
           "lingochunk-lesson",
           "lingochunk-overview",
           "lingochunk-skill-author",
+          "lingochunk-upload",
         ].sort(),
       );
       // Descriptions come from the skill frontmatter, not empty.
