@@ -315,7 +315,8 @@ async function markFilms(
  *  ready, it took playing for its own task and made a phrase up; a promise to
  *  be quiet, said aloud, is what it then keeps. */
 const WHEN_SPEAKING =
-  "If you are speaking with the user (a voice chat), answer with one short " +
+  "If you are speaking with the user (a voice chat that shows the card), " +
+  "answer with one short " +
   "sentence and nothing more: the phrase is on their screen, they can press " +
   "Play, and you will be quiet while they listen. Only they can play it: " +
   "never say that you are playing it, and never speak the phrase yourself. " +
@@ -359,7 +360,8 @@ function phrasesText(phrases: Phrase[]): string {
     (playable ? `${WHEN_SPEAKING} In a written chat, say` : "Say") +
     " one short thing about them" +
     (playable ? " and ask what the user heard" : "") +
-    ". In a client without cards, give each phrase with its link."
+    ". In a client without cards, spoken or written, there is nothing to " +
+    "press: give each phrase with its link instead."
   );
 }
 

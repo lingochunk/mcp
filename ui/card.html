@@ -113,6 +113,7 @@
     } else if (m.id !== undefined) {
       if (m.method === "ui/resource-teardown") {
         current = null;
+        forgetRows();
         stop();
         closeVideo();
       }
@@ -453,7 +454,10 @@
       if (early || video.inView === 0) return command("pauseVideo");
       video.ended = false;
       face(video.row, "video");
-      if (!video.heard) heard(video.row);
+      if (!video.heard) {
+        heard(video.row);
+        prepare(after(video.row));
+      }
       video.heard = true;
     } else if (state === 0) {
       // The end of the phrase: the button then plays it again.
@@ -594,8 +598,12 @@
     prepare(after(null));
   });
 
-  function drawPhrases(data) {
+  function forgetRows() {
+    inView.disconnect();
     rows = [];
+  }
+
+  function drawPhrases(data) {
     const linksOnly = !showsYoutube() && data.phrases.some((phrase) => phrase.video);
     const nodes = [heading(data.title,
       linksOnly ? `${data.line}. YouTube phrases open on YouTube.` : data.line)];
@@ -633,7 +641,6 @@
     }
     nodes.push(list);
     card.replaceChildren(...nodes);
-    inView.disconnect();
     inView.observe(card);
   }
 
@@ -654,9 +661,15 @@
     card.replaceChildren(heading(data.title, data.line), list);
   }
 
+  let drawn = "";
   function draw(result) {
     if (!result) return;
     const data = result.structuredContent || {};
+    // The same answer again: the card keeps what it has made ready.
+    const same = JSON.stringify(data);
+    if (same === drawn) return;
+    drawn = same;
+    forgetRows();
     if (data.view === "phrases") drawPhrases(data);
     else if (data.view === "start") drawStart(data);
     else {

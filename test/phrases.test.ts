@@ -156,12 +156,13 @@ describe("play_phrases", () => {
     routes["/sentences/search"] = () => json({ hits: [hit("a", 1, "Guten Tag", { text: "c", playback: "hosted_media" })] });
     const said = textOf(await call("play_phrases", { find: "guten tag" }));
     const [spoken, written] = said.split("In a written chat,");
-    expect(spoken).toMatch(/voice chat\), answer with one short sentence and nothing more/);
+    expect(spoken).toMatch(/voice chat that shows the card\), answer with one short sentence and nothing more/);
     // Without this it took playing for its own task, and made a phrase up.
     expect(spoken).toMatch(/Only they can play it: .*never speak the phrase yourself/);
     expect(spoken).toMatch(/stay silent until they speak to you/);
     expect(spoken).not.toMatch(/ask what/);
     expect(written).toMatch(/ask what the user heard/);
+    expect(written).toMatch(/without cards, spoken or written,.* give each phrase with its link/);
   });
 
   it("speaks of no silence where there is nothing to play", async () => {
