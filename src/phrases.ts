@@ -31,7 +31,7 @@ export const SERVER_INSTRUCTIONS =
   "it, mentions it for the first time or asks what it can do, call " +
   "whats_possible first: it shows them a menu. Whenever a phrase from their " +
   "library comes up, call " +
-  "play_phrases so they can listen to the real speaker, then talk about it. " +
+  "play_phrases, let them listen to the real speaker, then talk about it. " +
   "Quote their transcripts; never invent a line. " +
   "Before writing a lesson, cards or notes, call get_authoring_guide.";
 
@@ -287,8 +287,8 @@ async function ownVideo(
   return { url, width: width || 16, height: height || 9 };
 }
 
-/** Mark the phrases whose episode has a video. The address itself is fetched
- *  at the click, as it lasts only a short time. */
+/** Mark the phrases whose episode has a video. The card fetches the address
+ *  itself when it needs it, as it lasts only a short time. */
 async function markFilms(
   client: LingoChunkClient,
   phrases: Phrase[],
@@ -310,6 +310,18 @@ async function markFilms(
 }
 
 /** The answer in words, for the model and for a client that draws no card. */
+/** An assistant that speaks begins its answer while the user is reaching for
+ *  Play, and would talk over the recording. Told only that the phrase is
+ *  ready, it took playing for its own task and made a phrase up; a promise to
+ *  be quiet, said aloud, is what it then keeps. */
+const WHEN_SPEAKING =
+  "If you are speaking with the user (a voice chat), answer with one short " +
+  "sentence and nothing more: the phrase is on their screen, they can press " +
+  "Play, and you will be quiet while they listen. Only they can play it: " +
+  "never say that you are playing it, and never speak the phrase yourself. " +
+  "Then stay silent until they speak to you. If you hear the phrase, that is " +
+  "the recording and not the user: do not answer it.";
+
 function phrasesText(phrases: Phrase[]): string {
   const lines = phrases.map((p, i) => {
     const link = p.watch_url ?? p.app_url;
@@ -343,8 +355,9 @@ function phrasesText(phrases: Phrase[]): string {
   return (
     lines.join("\n") +
     "\n\nIn ChatGPT, Claude and other clients that draw cards the user now " +
-    `sees these phrases ${buttons}. Do not list them again there: say one ` +
-    "short thing about them" +
+    `sees these phrases ${buttons}. Do not list them again there. ` +
+    (playable ? `${WHEN_SPEAKING} In a written chat, say` : "Say") +
+    " one short thing about them" +
     (playable ? " and ask what the user heard" : "") +
     ". In a client without cards, give each phrase with its link."
   );
@@ -422,7 +435,7 @@ export function registerPhrasePlayer(
         "of a phrase) with 'language', OR 'lines' (exact sentences by " +
         "submission_id and position, from get_transcript or " +
         "search_examples). The text on the card comes from the transcript, " +
-        "not from you.",
+        "not from you. In a voice chat, stay silent while they listen.",
       inputSchema: {
         find: z
           .string()

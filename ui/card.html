@@ -255,8 +255,7 @@
     face(row, "sound");
   }
 
-  async function clip(row) {
-    if (row.sound) return row.sound;
+  async function fetchClip(row) {
     const { submission_id, start, end } = row.phrase;
     const result = await request("tools/call", {
       name: "get_phrase_audio",
@@ -267,8 +266,49 @@
       const said = result && (result.content || []).find((c) => c.type === "text");
       throw Object.assign(new Error(said ? said.text : "This phrase has no sound."), { said: true });
     }
-    const bytes = Uint8Array.from(atob(sent.data), (c) => c.charCodeAt(0));
-    row.sound = await speaker.decodeAudioData(bytes.buffer);
+    return Uint8Array.from(atob(sent.data), (c) => c.charCodeAt(0)).buffer;
+  }
+
+  async function fetchFilm(row) {
+    const result = await request("tools/call", {
+      name: "get_phrase_video",
+      arguments: { submission_id: row.phrase.submission_id },
+    }, FILM_PATIENCE);
+    const url = !result.isError && result.structuredContent && result.structuredContent.url;
+    return url && filmAllowed(url) ? url : null;
+  }
+
+  // Asked for once, also while the answer is on its way. What failed, or is
+  // too old (a video's address stops working), is asked for again.
+  function once(row, what, ask, maxAge = Infinity) {
+    const kept = row[what];
+    if (kept && performance.now() - kept.at < maxAge) return kept.answer;
+    const mine = { at: performance.now(), answer: ask(row) };
+    row[what] = mine;
+    mine.answer.then((found) => found || forget(), forget);
+    function forget() {
+      if (row[what] === mine) row[what] = null;
+    }
+    return mine.answer;
+  }
+  const clipBytes = (row) => once(row, "clip", fetchClip);
+  const filmUrl = (row) => once(row, "filmUrl", fetchFilm, 10 * 60 * 1000);
+
+  // Before the click, so that the phrase starts with it: a wait is where an
+  // assistant that speaks begins to talk. A fault waits for the click.
+  function prepare(row) {
+    if (!row || row.sound) return;
+    clipBytes(row).catch(() => {});
+    if (row.phrase.film && !filmsRefused) filmUrl(row).catch(() => {});
+  }
+
+  async function clip(row) {
+    if (!row.sound) {
+      const bytes = await clipBytes(row);
+      // Decoding takes the bytes away, so another try has to fetch them.
+      row.clip = null;
+      row.sound = await speaker.decodeAudioData(bytes);
+    }
     return row.sound;
   }
 
@@ -295,6 +335,7 @@
       if (!runs) return tell(row.note, "The sound is ready. Click on Play again.");
       begin(row, sound);
       heard(row);
+      prepare(after(row));
     } catch (error) {
       if (current === row) {
         // The browser's own name for the fault, so that a report can say it.
@@ -430,6 +471,9 @@
   // A chat may refuse it, as it may refuse every outside address. The phrase
   // then plays its sound, and so do the others without asking again.
   let filmsRefused = false;
+  // From the click to the first picture. The sound is at hand by then, and a
+  // longer silence is worse than a phrase without its picture.
+  const FILM_PATIENCE = 4000;
 
   function filmAllowed(url) {
     const { sandbox } = host.hostCapabilities || {};
@@ -454,20 +498,13 @@
     row.note.hidden = true;
     row.button.setAttribute("aria-busy", "true");
     current = row;
-    // From the click to the first picture, address and all; then the sound.
-    const deadline = performance.now() + 8000;
+    const deadline = performance.now() + FILM_PATIENCE;
+    prepare(row);
     // An iPhone lets a video sound by itself only if the click touched it.
     const frame = el("video", "video");
     frame.load();
-    let url;
-    try {
-      const result = await request("tools/call", {
-        name: "get_phrase_video",
-        arguments: { submission_id: row.phrase.submission_id },
-      }, 8000);
-      url = !result.isError && result.structuredContent && result.structuredContent.url;
-      if (url && !filmAllowed(url)) url = null;
-    } catch { /* the sound stands in */ }
+    // Without an address the sound stands in.
+    const url = await filmUrl(row).catch(() => null);
     row.button.removeAttribute("aria-busy");
     if (current !== row) return;
     if (!url) return toggle(row);
@@ -520,7 +557,10 @@
       clearTimeout(patience);
       if (!mine()) return;
       watch();
-      if (!video.heard) heard(row);
+      if (!video.heard) {
+        heard(row);
+        prepare(after(row));
+      }
       video.heard = true;
     });
     video = { frame, row, ended: false, heard: false };
@@ -541,7 +581,21 @@
   }
 
   // --- The two views -------------------------------------------------------
+  let rows = [];
+  // The next phrase that has a sound of ours. YouTube's player is opened by a
+  // click alone.
+  const after = (row) => rows.slice(rows.indexOf(row) + 1).find((r) => r.phrase.playable);
+
+  // The first phrase is made ready when the card comes into view, and not
+  // when it is drawn: a chat opened again draws every card it ever had.
+  const inView = new IntersectionObserver((seen) => {
+    if (!seen.some((entry) => entry.isIntersecting)) return;
+    inView.disconnect();
+    prepare(after(null));
+  });
+
   function drawPhrases(data) {
+    rows = [];
     const linksOnly = !showsYoutube() && data.phrases.some((phrase) => phrase.video);
     const nodes = [heading(data.title,
       linksOnly ? `${data.line}. YouTube phrases open on YouTube.` : data.line)];
@@ -556,6 +610,7 @@
       const source = phrase.credit || phrase.title;
       if (source) words.append(el("p", "source", source));
       const row = { phrase, item, number: list.children.length + 1, note: noteLine(), button: el("button", "play") };
+      rows.push(row);
       if (phrase.playable || (phrase.video && showsYoutube())) {
         row.button.type = "button";
         row.button.addEventListener("click", () => press(row));
@@ -578,6 +633,8 @@
     }
     nodes.push(list);
     card.replaceChildren(...nodes);
+    inView.disconnect();
+    inView.observe(card);
   }
 
   function drawStart(data) {

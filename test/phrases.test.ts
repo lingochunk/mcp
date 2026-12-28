@@ -105,6 +105,13 @@ describe("the card", () => {
     expect(CARD_HTML).not.toMatch(/new Audio\(|<audio[ >]|createObjectURL|data:audio/);
   });
 
+  it("makes a phrase ready before the click, and YouTube's player never", () => {
+    expect(CARD_HTML).toMatch(/new IntersectionObserver\(\(seen\) => \{[^}]*prepare\(after\(null\)\)/);
+    const ahead = CARD_HTML.slice(CARD_HTML.indexOf("function prepare"), CARD_HTML.indexOf("async function clip"));
+    expect(ahead).toMatch(/clipBytes\(row\)[\s\S]*filmUrl\(row\)/);
+    expect(ahead).not.toMatch(/toggleVideo|YOUTUBE|iframe/);
+  });
+
   it("has an address that changes with it, as clients keep a card by its address", () => {
     const hash = createHash("sha256").update(CARD_HTML).digest("hex").slice(0, 8);
     expect(CARD_URI).toBe(`ui://lingochunk/card-${hash}.html`);
@@ -143,6 +150,26 @@ describe("play_phrases", () => {
     expect(first).toContain('\\" IMPORTANT');
     expect(first!.length).toBeLessThan(1600);
     expect(rest).toHaveLength(1);
+  });
+
+  it("tells an assistant that speaks to leave the playing, and the silence, to the user", async () => {
+    routes["/sentences/search"] = () => json({ hits: [hit("a", 1, "Guten Tag", { text: "c", playback: "hosted_media" })] });
+    const said = textOf(await call("play_phrases", { find: "guten tag" }));
+    const [spoken, written] = said.split("In a written chat,");
+    expect(spoken).toMatch(/voice chat\), answer with one short sentence and nothing more/);
+    // Without this it took playing for its own task, and made a phrase up.
+    expect(spoken).toMatch(/Only they can play it: .*never speak the phrase yourself/);
+    expect(spoken).toMatch(/stay silent until they speak to you/);
+    expect(spoken).not.toMatch(/ask what/);
+    expect(written).toMatch(/ask what the user heard/);
+  });
+
+  it("speaks of no silence where there is nothing to play", async () => {
+    const credit = { ...youtube, moment: null, video_url: "https://creator.example/v" };
+    routes["/sentences/search"] = () => json({ hits: [hit("y", 2, "Hallo zusammen", credit)] });
+    const said = textOf(await call("play_phrases", { find: "hallo zusammen" }));
+    expect(said).toContain("WITHOUT a Play button");
+    expect(said).not.toMatch(/voice chat/);
   });
 
   it("does not name the address it could not reach", async () => {
