@@ -24,18 +24,19 @@ export const CARD_META = {
 };
 
 /** What the server tells a client when it connects. ChatGPT and Codex read
- *  the first 512 characters, so the two things a new user needs come first. */
+ *  the first 512 characters, so all of it fits in them. */
 export const SERVER_INSTRUCTIONS =
-  "LingoChunk is the user's own language library: real recordings with " +
-  "transcripts, their words and flashcards. To talk about a flashcard, an " +
-  "expression or an episode, also one named only by number, and when the " +
-  "user just mentions LingoChunk, call start_talk first. When they ask what " +
-  "it can do, call whats_possible. Whenever another phrase from their " +
-  "library comes up, call play_phrases and let them listen to the real speaker. " +
-  "Quote their transcripts; never invent a line. " +
-  "Before writing a lesson, cards or notes, call get_authoring_guide.";
+  "LingoChunk is the user's language library: real recordings, transcripts, " +
+  "words and flashcards. To talk about a flashcard, an expression or an " +
+  "episode, also one named only by number, and when the user just mentions " +
+  "LingoChunk, call start_talk first. When they ask what it can do, call " +
+  "whats_possible. Whenever another phrase from their library comes up, call " +
+  "play_phrases to let them hear it. Quote their transcripts; " +
+  "never invent a line. Before writing a lesson, cards or notes, call " +
+  "get_authoring_guide.";
 
 const YOUTUBE_ONLY = "youtube_embed_only";
+const MAX_LINK = 500;
 /** YouTube's own player, the privacy-enhanced one: the only outside address
  *  the card ever shows. */
 const YOUTUBE_PLAYER = "https://www.youtube-nocookie.com";
@@ -118,9 +119,16 @@ export function brief(text: string, max = 120): string {
   return line.length > max ? `${line.slice(0, max - 1).trimEnd()}…` : line;
 }
 
-/** Only a web address ever becomes a link. */
+/** Only a web address ever becomes a link, written the way a browser writes
+ *  it: no space or line break in it can start a sentence of its own. */
 function webUrl(url: string | null | undefined): string | null {
-  return url && /^https?:\/\//i.test(url) ? url : null;
+  if (!url || !/^https?:\/\//i.test(url)) return null;
+  try {
+    const { href } = new URL(url);
+    return href.length <= MAX_LINK ? href : null;
+  } catch {
+    return null;
+  }
 }
 
 /** The video a YouTube link points at; null for any other link. */
@@ -178,6 +186,18 @@ export function toPhrase(hit: SearchHit, origin: string): Phrase {
   };
 }
 
+/** The words as they stand in a line, never a piece of a longer word: "Eis"
+ *  is not in "Preis". Only where a letter beside them would make another word:
+ *  Korean and Arabic join small words on, and Chinese and Japanese have no
+ *  spaces. Null when the line does not hold them. */
+export function wordsIn(line: string, words: string): string | null {
+  const inside = "[\\p{Script=Latin}\\p{Script=Cyrillic}\\p{Script=Greek}\\p{M}]";
+  const exact = words.trim().replace(/[\\^$.*+?()[\]{}|]/g, "\\$&");
+  if (!exact) return null;
+  const alone = `(?<!${inside}(?=${inside}))${exact}(?!(?<=${inside})${inside})`;
+  return new RegExp(alone, "iu").exec(line)?.[0] ?? null;
+}
+
 /** Choose which hits to show: phrases that can play first, then one from each
  *  episode in turn (the API groups its answer by episode, so the first three
  *  would often all be the same speaker). Repeats of a line are dropped. */
@@ -212,6 +232,7 @@ export async function findPhrases(
   find: string,
   language: string | undefined,
   limit: number,
+  { wholeWords = false } = {},
 ): Promise<SearchHit[]> {
   const search = async (by: "lemma" | "q") =>
     (
@@ -222,7 +243,10 @@ export async function findPhrases(
   // The curated examples of a dictionary word, then the text itself: words
   // such as "obwohl" are in the transcripts and not in the word list.
   let hits = find.includes(" ") ? [] : await search("lemma");
-  if (hits.length < limit) hits = [...hits, ...(await search("q"))];
+  if (hits.length < limit) {
+    const said = await search("q");
+    hits = [...hits, ...(wholeWords ? said.filter((h) => wordsIn(h.text, find)) : said)];
+  }
   return Promise.all(pickHits(hits, limit).map((hit) => markYoutube(client, hit)));
 }
 
@@ -324,14 +348,15 @@ export const whenSpeaking = (more = "and nothing more"): string =>
 
 /** Words other people wrote, for the model. As a JSON string they stay inside
  *  their quotes and on their line, apart from the guidance around them. */
-export const sayQuoted = (text: string): string => JSON.stringify(brief(text, 600));
+export const sayQuoted = (text: string, max = 600): string => JSON.stringify(brief(text, max));
+export const sayCredit = (credit: string): string => sayQuoted(credit, 200);
 
 /** The answer in words, for the model and for a client that draws no card. */
 function phrasesText(phrases: Phrase[]): string {
   const lines = phrases.map((p, i) => {
     const link = p.watch_url ?? p.app_url;
     const source = p.credit
-      ? brief(p.credit, 200) +
+      ? sayCredit(p.credit) +
         (p.credit_url && p.credit_url !== link ? ` ${p.credit_url}` : "")
       : p.title && sayQuoted(p.title);
     return (
@@ -727,8 +752,8 @@ export function startChoices(items: LibraryItem[] | null, origin: string): Choic
     },
     {
       title: "Talk about an episode",
-      line: latest ?? "The main idea, then the tricky phrases",
-      prompt: `Let's talk about my newest ${language}episode. Start with the main idea, then the tricky phrases, and play them for me.`,
+      line: latest ?? "Listen to a real line, then use it yourself",
+      prompt: `Let's talk about my newest ${language}episode.`,
     },
     {
       title: "Quiz me on my words",

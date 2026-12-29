@@ -8,10 +8,12 @@ import {
   findPhrases,
   markFilms,
   readLines,
+  sayCredit,
   sayQuoted,
   talkPhrase,
   toPhrase,
   whenSpeaking,
+  wordsIn,
   type Phrase,
   type SearchHit,
   type ToError,
@@ -24,6 +26,10 @@ import {
 /** Lines of a part the card plays, and lines of it the model reads. */
 const PART_PHRASES = 3;
 const PART_LINES = 80;
+/** And no more letters than this: some lines are whole paragraphs. */
+const PART_LETTERS = 12_000;
+/** Parts named to the model; the card shows them all. */
+const PARTS_NAMED = 40;
 /** Further real lines offered for a word or an expression. */
 const MORE_LINES = 2;
 /** The newest episodes on the opening card. */
@@ -130,16 +136,20 @@ const learner = (who: {
   help_language: string | null;
   level: string | null;
 }): string =>
-  `They learn ${who.language}` +
-  (who.level ? ` at level ${who.level}` : "") +
-  (who.help_language ? `; explain in ${who.help_language}` : "") + ".";
+  `They learn ${brief(who.language, 20)}` +
+  (who.level ? ` at level ${brief(who.level, 20)}` : "") +
+  (who.help_language ? `; explain in ${brief(who.help_language, 20)}` : "") + ".";
+
+/** The thing is there and there is nothing in it to hear: said as it is, with
+ *  something else to choose. */
+class NothingToHear extends Error {}
 
 /** The creator's credit, for a client that draws no card. */
 const credited = (phrases: Phrase[]): string[] => {
   const [phrase] = phrases.filter((p) => p.credit);
   if (!phrase) return [];
   const link = phrase.watch_url ?? phrase.credit_url;
-  return [`Credit, to give with any line you quote in writing: ${brief(phrase.credit!, 200)}${link ? ` ${link}` : ""}`];
+  return [`Credit, to give with any line you quote in writing: ${sayCredit(phrase.credit!)}${link ? ` ${link}` : ""}`];
 };
 
 async function shown(
@@ -192,26 +202,27 @@ async function talkAboutWords(
       subject.lemma ?? (at.focus.length === 1 ? at.focus[0]! : subject.headword),
       subject.language,
       MORE_LINES + 1,
-    ).catch(() => []),
+      { wholeWords: true },
+    ).catch(() => null),
   ]);
   const hit = joined(rows);
-  if (!hit) throw new ApiError(404, "This line is no longer in the episode.");
+  const what = subject.kind === "card" ? "flashcard" : "expression";
+  if (!hit) throw new NothingToHear(`The line of this ${what} is no longer in its episode.`);
   const [phrase] = await shown(client, [hit], origin, mediaOrigin);
 
   const heard = new Set([same(hit.text)]);
-  const more = [...examples, ...found].filter((h) => {
+  const more = [...examples, ...(found ?? [])].filter((h) => {
     const key = same(h.text);
     const fresh = !heard.has(key);
     heard.add(key);
     return fresh;
   }).slice(0, MORE_LINES);
 
-  const what = subject.kind === "card" ? "flashcard" : "expression";
   const text = [
     `The user wants to talk about this ${what} of theirs: ` +
       `${sayQuoted(subject.headword)}` +
       (subject.meaning ? `, meaning ${sayQuoted(subject.meaning)}` : "") +
-      (subject.pos ? ` (${subject.pos})` : "") +
+      (subject.pos ? ` (${brief(subject.pos, 20)})` : "") +
       `. ${learner(subject)}`,
     `The line on the card: ${sayQuoted(hit.text)}` +
       (hit.translation ? ` = ${sayQuoted(hit.translation)}` : "") +
@@ -224,7 +235,9 @@ async function talkAboutWords(
         more
           .map((h) => `- ${sayQuoted(h.text)} (submission ${h.submission.id}, sentence ${h.position})`)
           .join("\n")
-      : "Their library holds no other line with it, so go on without one.",
+      : found
+        ? "Their library holds no other line with it, so go on without one."
+        : "Further lines could not be looked up just now, so go on without one.",
     NOW,
     HOW_TO_TALK,
   ].join("\n\n");
@@ -277,7 +290,11 @@ async function talkAboutPart(
   })) as { sentences: TranscriptLine[] };
   const chosen = pickPartLines(slice.sentences, division.language);
   if (chosen.length === 0) {
-    throw new ApiError(404, "This part has no lines to listen to. Offer another part.");
+    throw new NothingToHear(
+      parts.length > 1
+        ? "There is nothing to listen to in that part."
+        : "There is nothing to listen to in this episode.",
+    );
   }
   const hits = await readLines(
     client,
@@ -285,16 +302,21 @@ async function talkAboutPart(
   );
   const phrases = await shown(client, hits, origin, mediaOrigin);
   const part = parts.find((p) => p.from_position === from && p.to_position === to);
+  let letters = 0;
+  const read = slice.sentences.filter((s) => (letters += s.text.length) <= PART_LETTERS);
+  const cards = phrases.map((p) => talkPhrase(p, [], { cover: true, named: false }));
   const text = [
     `The user wants to talk about ${part ? `part ${part.number} of ${parts.length}` : "a part"} of ` +
       `their episode ${sayQuoted(title)} (submission ${submissionId}, ` +
       `sentences ${from} to ${slice.sentences.at(-1)!.position}). ${learner(division)}`,
-    "The card plays sentences " +
-      `${hits.map((h) => h.position).join(", ")}; their words stay covered until each has been ` +
-      "played. For step 1 ask what the people are talking about.",
-    "The whole part, for you to talk about; pick one or two expressions worth " +
+    "The card plays these sentences" +
+      (cards.some((p) => p.covered) ? ", their words covered until each has been played" : "") +
+      ". For step 1 ask what the people are talking about.\n" +
+      phrases.map((p) => `- sentence ${p.position}: ${p.watch_url ?? p.app_url}`).join("\n"),
+    (read.length < slice.sentences.length ? "The beginning of the part" : "The whole part") +
+      ", for you to talk about; pick one or two expressions worth " +
       "having from it, and play a line again with play_phrases when it helps:\n" +
-      slice.sentences.map((s) => `${s.position}. ${sayQuoted(s.text)}`).join("\n"),
+      read.map((s) => `${s.position}. ${sayQuoted(s.text)}`).join("\n"),
     ...credited(phrases),
     NOW,
     HOW_TO_TALK,
@@ -306,12 +328,15 @@ async function talkAboutPart(
       caps: part ? `Part ${part.number} of ${parts.length}` : "Your part",
       title: part ? partName(part) : "Listen first",
       line: brief(title, 80),
-      phrases: phrases.map((p) => talkPhrase(p, [], { cover: true, named: false })),
+      phrases: cards,
     },
   };
 }
 
-function choosePart({ submission_id: submissionId, title, parts }: Division): CallToolResult {
+function choosePart(
+  { submission_id: submissionId, title, parts }: Division,
+  problem?: string,
+): CallToolResult {
   const rows = parts.map((p) => ({
     label: partName(p),
     // Numbers only: a title written by someone else must not speak as the user.
@@ -322,8 +347,13 @@ function choosePart({ submission_id: submissionId, title, parts }: Division): Ca
       {
         type: "text",
         text:
+          (problem ? `${problem} Say so in a few words.\n\n` : "") +
           `The parts of ${sayQuoted(title)} (submission ${submissionId}):\n` +
-          parts.map((p, i) => `${p.number}. ${sayQuoted(rows[i]!.label)}`).join("\n") +
+          parts
+            .slice(0, PARTS_NAMED)
+            .map((p, i) => `${p.number}. ${sayQuoted(rows[i]!.label)}`)
+            .join("\n") +
+          (parts.length > PARTS_NAMED ? `\nand more, up to part ${parts.length}` : "") +
           "\n\nIn a client that draws cards the user now sees them to click on, three at a " +
           "time: ask in one short sentence which one you should listen to together, and do " +
           "not list them. Without cards, name the first three. When they have chosen, call " +
@@ -333,7 +363,7 @@ function choosePart({ submission_id: submissionId, title, parts }: Division): Ca
     structuredContent: {
       view: "pick",
       title: "Which part?",
-      line: brief(title),
+      line: problem ?? brief(title),
       more: "More parts",
       rows,
     },
@@ -397,11 +427,10 @@ export function registerTalk(
   const newest = async (): Promise<Episode[]> =>
     ((await client.listLibrary({ limit: NEWEST })) as { items: Episode[] }).items.slice(0, NEWEST);
 
-  /** A thing that is gone is no dead end: the newest episodes stand in. */
-  const gone = async (what: string): Promise<CallToolResult> => {
+  /** Nothing to talk about there is no dead end: the newest episodes stand in. */
+  const otherwise = async (line: string): Promise<CallToolResult> => {
     const instead = chooseEpisode(await newest(), origin);
     const [first] = instead.content;
-    const line = `This ${what} is no longer in LingoChunk.`;
     return {
       content: [
         { type: "text", text: `${line} Say so in a few words.\n\n${(first as { text: string }).text}` },
@@ -471,7 +500,12 @@ export function registerTalk(
         const division = (await client.getParts(episode)) as Division;
         const { parts } = division;
         const about = (from: number, to: number) =>
-          talkAboutPart(client, division, from, to, origin, mediaOrigin);
+          talkAboutPart(client, division, from, to, origin, mediaOrigin).catch((err) => {
+            if (err instanceof NothingToHear && parts.length > 1) {
+              return choosePart(division, err.message);
+            }
+            throw err;
+          });
         const picked = part ? parts.find((p) => p.number === part) : undefined;
         if (picked) return await about(picked.from_position, picked.to_position);
         if (from_line) return await about(from_line, Math.max(from_line, to_line ?? from_line));
@@ -479,8 +513,21 @@ export function registerTalk(
         if (parts.length < 2) return await about(1, PART_LINES);
         return choosePart(division);
       } catch (err) {
+        if (err instanceof NothingToHear) return otherwise(err.message).catch(errorResult);
         if (err instanceof ApiError && err.status === 404) {
-          return gone(what).catch(errorResult);
+          // Only the API's own word for it: a LingoChunk without these
+          // addresses answers 404 as well, and there nothing is gone.
+          if (err.code === "not_found") {
+            return otherwise(`This ${what} is no longer in LingoChunk.`).catch(errorResult);
+          }
+          if (err.code === "no_line") {
+            return otherwise("This flashcard has no recording to listen to.").catch(errorResult);
+          }
+          if (!err.code && err.detail === "Not Found") {
+            return errorResult(
+              new Error("Guided talks are not available on this LingoChunk yet. Use play_phrases."),
+            );
+          }
         }
         return errorResult(
           err instanceof ApiError
@@ -560,20 +607,19 @@ function registerKeeping(
           client,
           cards.map((c) => ({ submission_id: c.submission_id, position: c.sentence_position })),
         );
-        const wrong = cards.filter(
-          (c) =>
-            !lines.some(
-              (l) =>
-                l.submission.id === c.submission_id &&
-                l.position === c.sentence_position &&
-                l.text.toLowerCase().includes(c.focus_span.toLowerCase()),
-            ),
-        );
+        // As the line has them, letter for letter: the flashcard marks them there.
+        const offered = cards.map((c) => {
+          const line = lines.find(
+            (l) => l.submission.id === c.submission_id && l.position === c.sentence_position,
+          );
+          return { ...c, focus_span: line ? wordsIn(line.text, c.focus_span) : null };
+        });
+        const wrong = cards.filter((_, i) => offered[i]!.focus_span === null);
         if (wrong.length > 0) {
           return errorResult(
             new Error(
               `Not in the line named: ${wrong.map((c) => sayQuoted(c.focus_span)).join(", ")}. ` +
-                "Copy focus_span exactly from that line, and offer them again.",
+                "Copy whole words exactly from that line, and offer them again.",
             ),
           );
         }
@@ -591,7 +637,7 @@ function registerKeeping(
           structuredContent: {
             view: "save",
             title: "Keep these as flashcards?",
-            cards,
+            cards: offered,
             app_url: `${origin}/submissions/${encodeURIComponent(cards[0]!.submission_id)}/learn`,
           },
         };
