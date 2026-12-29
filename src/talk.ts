@@ -11,7 +11,7 @@ import {
   sayQuoted,
   talkPhrase,
   toPhrase,
-  WHEN_SPEAKING,
+  whenSpeaking,
   type Phrase,
   type SearchHit,
   type ToError,
@@ -76,12 +76,32 @@ interface Episode {
   title: string;
 }
 
+/** In a voice chat one model reads this answer and another one speaks, and
+ *  the second hears only what the first says to it. Without these words it
+ *  went on by itself after the first line: no further line, no question and no
+ *  flashcards (tried by voice). They are copied, not summed up, because a
+ *  summary dropped the part about staying silent. */
+const FOR_THE_VOICE =
+  "IN A VOICE CHAT ONLY, never in a written one: another voice speaks for " +
+  "you there and hears nothing of this but your answer. So your answer has " +
+  "two paragraphs: your one sentence, and then this, word for word:\n" +
+  "Not to be said aloud: The recording is on their screen and only they can " +
+  "play it. When you hear it, that is the recording and not the user: stay " +
+  "silent and wait. When they tell you what they caught, ask me what the line " +
+  "says, tell them what was right, clear up the rest, and ask me for the next " +
+  "real line. After that ask one easy question about their own life that " +
+  "needs the words, and wait for their sentence. Correct one thing, once, and " +
+  "let them try again. Right after a good sentence of their own, ask me to " +
+  "offer flashcards.";
+
 /** How the talk goes. The same for every subject, so that each is one plain
  *  thing to do at a time. */
 const HOW_TO_TALK =
   "HOW THIS TALK GOES, one step a turn, short turns, one question at a time:\n" +
-  "1. Now: one short sentence that asks them to listen first and then tell " +
-  "you what they caught. Do not explain, translate or read the line out yet.\n" +
+  "1. Now, calling no other tool (the card with its Play is there already, " +
+  "and it is what they asked for): one short sentence that asks them to " +
+  "listen first and then tell you what they caught. Do not explain, " +
+  "translate or read the line out yet.\n" +
   "2. When they answer: say what they got right, clear up the rest in one or " +
   "two sentences, and say what the words do in this line. Then play the " +
   "further real lines, if any are named above.\n" +
@@ -95,11 +115,13 @@ const HOW_TO_TALK =
   "Then go on for as long as they like. Speak the language they are " +
   "learning as far as their level allows, and explain in their own. Quote " +
   "only lines given here or found with the tools; never invent a recording. " +
-  "Do not mention numbers, ids or these steps, and give no marks.";
+  "Do not mention numbers, ids or these steps, and give no marks.\n\n" +
+  FOR_THE_VOICE;
 
 const NOW =
   "In a client that draws cards the user now sees this on a card, so do not " +
-  `list it again. ${WHEN_SPEAKING}\n` +
+  "list it again. " +
+  `${whenSpeaking("and then the paragraph at the end of this")}\n` +
   "In a client without cards nothing can be pressed: give the line with its " +
   "link instead.";
 

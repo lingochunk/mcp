@@ -148,11 +148,23 @@ describe("start_talk", () => {
   });
 
   it("tells the chat to let the learner listen, try and keep, in that order", async () => {
-    const said = textOf(await call("start_talk", { flashcard: 1 }));
+    const all = textOf(await call("start_talk", { flashcard: 1 }));
+    const said = all.slice(all.indexOf("HOW THIS TALK GOES"));
     const order = ["listen first", "tell you what they caught", "about their own life", "offer_flashcards"];
     expect(order.map((w) => said.indexOf(w)).every((at, i, all) => at > 0 && at > (all[i - 1] ?? 0))).toBe(true);
-    expect(said).toMatch(/never speak the phrase yourself/);
+    expect(all).toMatch(/never speak the phrase yourself/);
     expect(said).toMatch(/never the whole answer/);
+    // The learner's message says "play it": the card does that, not a second one.
+    expect(said).toMatch(/1\. Now, calling no other tool/);
+  });
+
+  it("hands the talk on to a voice, which hears nothing else of the answer", async () => {
+    const said = textOf(await call("start_talk", { flashcard: 1 }));
+    const handed = said.split("\n").find((l) => l.startsWith("Not to be said aloud:"))!;
+    for (const step of [/stay silent/, /what they caught/, /next real line/, /their own life/, /offer flashcards/]) expect(handed).toMatch(step);
+    // It is asked for a sentence and this, never for the sentence alone.
+    expect(said).not.toMatch(/nothing more/);
+    expect(said).toMatch(/IN A VOICE CHAT ONLY, never in a written one/);
   });
 
   it("goes on without further lines when the library holds none, and says so", async () => {

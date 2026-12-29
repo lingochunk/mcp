@@ -30,8 +30,8 @@ export const SERVER_INSTRUCTIONS =
   "transcripts, their words and flashcards. To talk about a flashcard, an " +
   "expression or an episode, also one named only by number, and when the " +
   "user just mentions LingoChunk, call start_talk first. When they ask what " +
-  "it can do, call whats_possible. Whenever a phrase from their library " +
-  "comes up, call play_phrases and let them listen to the real speaker. " +
+  "it can do, call whats_possible. Whenever another phrase from their " +
+  "library comes up, call play_phrases and let them listen to the real speaker. " +
   "Quote their transcripts; never invent a line. " +
   "Before writing a lesson, cards or notes, call get_authoring_guide.";
 
@@ -313,10 +313,10 @@ export async function markFilms(
  *  Play, and would talk over the recording. Told only that the phrase is
  *  ready, it took playing for its own task and made a phrase up; a promise to
  *  be quiet, said aloud, is what it then keeps. */
-export const WHEN_SPEAKING =
+export const whenSpeaking = (more = "and nothing more"): string =>
   "If you are speaking with the user (a voice chat that shows the card), " +
-  "answer with one short " +
-  "sentence and nothing more: the phrase is on their screen, they can press " +
+  `answer with one short sentence ${more}: the phrase is on their screen, ` +
+  "they can press " +
   "Play, and you will be quiet while they listen. Only they can play it: " +
   "never say that you are playing it, and never speak the phrase yourself. " +
   "Then stay silent until they speak to you. If you hear the phrase, that is " +
@@ -358,7 +358,7 @@ function phrasesText(phrases: Phrase[]): string {
     lines.join("\n") +
     "\n\nIn ChatGPT, Claude and other clients that draw cards the user now " +
     `sees these phrases ${buttons}. Do not list them again there. ` +
-    (playable ? `${WHEN_SPEAKING} In a written chat, say` : "Say") +
+    (playable ? `${whenSpeaking()} In a written chat, say` : "Say") +
     " one short thing about them" +
     (playable ? " and ask what the user heard" : "") +
     ". In a client without cards, spoken or written, there is nothing to " +
@@ -484,7 +484,8 @@ export function registerPhrasePlayer(
         "Show phrases from the user's library with a Play button each, so " +
         "they listen to the REAL speaker (never a made-up voice). Use it " +
         "when the user wants to hear, listen to or practise a word or " +
-        "phrase, and whenever you talk about a line of their episodes. " +
+        "phrase, and whenever you talk about a line of their episodes. Not " +
+        "for a line start_talk has just shown: its card has the Play. " +
         "Give EITHER 'find' (a dictionary word such as 'obwohl', or part " +
         "of a phrase) with 'language', OR 'lines' (exact sentences by " +
         "submission_id and position, from get_transcript or " +
