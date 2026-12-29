@@ -16,6 +16,7 @@ import {
 import type { Config } from "./config.js";
 import { GUIDES, GUIDE_TOPICS, type GuideTopic } from "./generated/guides.js";
 import { CARD_META, registerPhrasePlayer, whatsPossible } from "./phrases.js";
+import { registerTalk } from "./talk.js";
 import {
   readTranscriptPage,
   type ApiTranscriptSlice,
@@ -727,6 +728,8 @@ export const TOOL_ANNOTATIONS: Readonly<Record<string, ToolAnnotations>> = {
   // Guidance and dry runs: they store nothing
   whats_possible: READ,
   play_phrases: READ,
+  start_talk: READ,
+  offer_flashcards: READ,
   get_phrase_audio: READ,
   get_phrase_video: READ,
   get_authoring_guide: READ,
@@ -736,6 +739,7 @@ export const TOOL_ANNOTATIONS: Readonly<Record<string, ToolAnnotations>> = {
   get_audio_clip: WRITE_REPEATABLE,
   export_anki_deck: WRITE_REPEATABLE,
   create_course: WRITE,
+  save_flashcards: WRITE_REPEATABLE,
   add_language: WRITE,
   commit_language: WRITE,
   plan_lesson_path: WRITE,
@@ -1126,6 +1130,7 @@ export function registerTools(
   );
 
   registerPhrasePlayer(server, client, origin, mediaOrigin, errorResult);
+  registerTalk(server, client, origin, mediaOrigin, errorResult);
 
   server.registerTool(
     "get_authoring_guide",

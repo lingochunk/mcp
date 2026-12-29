@@ -9,13 +9,13 @@
     color-scheme: light;
     --panel: #ffffff; --ink: #0b1633; --ink-2: #5a6478; --edge: #e1e7f0;
     --accent: #0066e8; --accent-hover: #0a51b8; --accent-ink: #0a51b8;
-    --soft: #e3edfd; --soft-hover: #c8ddfa;
+    --soft: #e3edfd; --soft-hover: #c8ddfa; --sunken: #eef2f8; --good: #0b6b39;
   }
   :root[data-theme="dark"] {
     color-scheme: dark;
     --panel: #182439; --ink: #edf3fc; --ink-2: #afbed2; --edge: #334157;
     --accent: #0066e8; --accent-hover: #0052be; --accent-ink: #8fbbff;
-    --soft: #1e3a6e; --soft-hover: #2a4a73;
+    --soft: #1e3a6e; --soft-hover: #2a4a73; --sunken: #22304a; --good: #6fdca0;
   }
   * { box-sizing: border-box; }
   body {
@@ -64,6 +64,49 @@
   .choice:hover { background: var(--soft); }
   .choice b { display: block; font-weight: 650; }
   .choice span { display: block; font-size: 14px; color: var(--ink-2); }
+  /* A talk: one word or part, its lines, and what to keep of them. */
+  .caps {
+    margin: 0; font-size: 12px; line-height: 1.35; font-weight: 600;
+    letter-spacing: .08em; text-transform: uppercase; color: var(--ink-2);
+  }
+  .word { font-size: 22px; line-height: 1.3; font-weight: 700; color: var(--accent-ink); overflow-wrap: anywhere; }
+  header .meaning { margin: 2px 0 0; font-size: 16px; color: var(--accent-ink); }
+  .text b { font-weight: 650; color: var(--accent-ink); }
+  .play.pale { background: var(--soft); color: var(--accent-ink); }
+  .play.pale:hover { background: var(--soft-hover); }
+  /* The cover lies on the words, so that nothing moves when it goes. */
+  .cover { display: grid; min-height: 48px; }
+  .cover > * { grid-area: 1 / 1; }
+  .cover .text { align-self: center; }
+  .cover:has(button) .text { visibility: hidden; }
+  .cover button {
+    border: 0; border-radius: 6px; padding: 0 12px; cursor: pointer;
+    background: var(--sunken); color: var(--ink-2); font: inherit; font-size: 14px; text-align: left;
+  }
+  .foot {
+    display: flex; flex-wrap: wrap; gap: 0 18px; padding: 0 16px;
+    border-top: 1px solid var(--edge); min-height: 44px; align-items: center;
+  }
+  .foot .link, .foot span { font-size: 13px; font-weight: 400; color: var(--ink-2); }
+  .foot .end { margin-left: auto; font-size: 14px; font-weight: 600; color: var(--accent-ink); }
+  .choice.row { display: flex; align-items: center; gap: 12px; font-weight: 600; overflow-wrap: anywhere; }
+  .choice.row span { flex: 1; min-width: 0; font-size: 16px; color: inherit; }
+  .choice.row svg { flex: none; width: 20px; height: 20px; fill: none; stroke: var(--ink-2); stroke-width: 2; }
+  .keep { display: flex; gap: 12px; align-items: flex-start; padding: 12px 16px; cursor: pointer; }
+  .keep input { flex: none; width: 24px; height: 24px; margin: 0; accent-color: var(--accent); }
+  .keep b { display: block; font-weight: 650; color: var(--accent-ink); overflow-wrap: anywhere; }
+  .keep span span { display: block; font-size: 15px; color: var(--ink-2); }
+  .act { padding: 12px 16px 4px; border-top: 1px solid var(--edge); }
+  .save, .saved {
+    display: flex; align-items: center; justify-content: center; gap: 10px;
+    width: 100%; min-height: 48px; font: inherit; font-weight: 600; border: 0; border-radius: 10px;
+  }
+  .save { background: var(--accent); color: #fff; cursor: pointer; }
+  .save:hover { background: var(--accent-hover); }
+  .save:disabled { background: var(--sunken); color: var(--ink-2); cursor: default; }
+  .save[aria-busy="true"] { opacity: .65; cursor: progress; }
+  .saved svg { width: 20px; height: 20px; fill: none; stroke: var(--good); stroke-width: 3; }
+  .act .link { display: block; margin: 0 auto; }
   :focus-visible { outline: 3px solid var(--accent-ink); outline-offset: 2px; }
   .choice:focus-visible { outline-offset: -3px; }
 </style>
@@ -72,8 +115,8 @@
 <main id="card" hidden></main>
 <script>
 "use strict";
-// One card, two views: phrases with a Play button, and the first-connect
-// menu. It speaks the MCP Apps wire (JSON-RPC over postMessage, spec
+// One card for everything LingoChunk shows in a chat: phrases with a Play
+// button, a talk's lines, things to choose from and flashcards to keep. It speaks the MCP Apps wire (JSON-RPC over postMessage, spec
 // 2026-01-26) directly, so the page carries no library.
 (() => {
   const card = document.getElementById("card");
@@ -233,7 +276,8 @@
     const [shape, word] = on === "sound" ? [PAUSE, "Pause"]
       : on === "video" ? [CLOSE, "Close the video"] : [PLAY, "Play"];
     row.button.replaceChildren(icon(shape));
-    row.button.setAttribute("aria-label", `${word}: ${row.phrase.text}`);
+    // What is still covered is not read out either.
+    row.button.setAttribute("aria-label", `${word}: ${row.uncover ? `line ${row.number}` : row.phrase.text}`);
   }
 
   function stop() {
@@ -249,7 +293,9 @@
     source.buffer = sound;
     source.connect(speaker.destination);
     source.onended = () => {
-      if (playing && playing.source === source) stop();
+      if (!playing || playing.source !== source) return;
+      stop();
+      finished(row);
     };
     playing = { source, row };
     source.start();
@@ -339,6 +385,8 @@
       prepare(after(row));
     } catch (error) {
       if (current === row) {
+        // Nobody has to listen to a line that does not sound.
+        if (row.uncover) row.uncover();
         // The browser's own name for the fault, so that a report can say it.
         tell(row.note, error && error.said ? error.message
           : `The sound did not play. Click on Play to try again. (${(error && error.name) || "Error"})`);
@@ -545,6 +593,7 @@
       video.ended = true;
       frame.pause();
       face(row, "");
+      finished(row);
     };
     const watch = () => {
       atEnd();
@@ -555,6 +604,7 @@
       if (!mine()) return;
       video.ended = true;
       face(row, "");
+      finished(row);
     });
     frame.addEventListener("playing", () => {
       played = true;
@@ -644,6 +694,194 @@
     inView.observe(card);
   }
 
+  // --- A talk ---------------------------------------------------------------
+  // The one filled Play is the line to hear next.
+  function finished(row) {
+    if (row.uncover) row.uncover();
+    row.done = true;
+    const next = rows.find((r) => !r.done && r.button.isConnected);
+    if (next) for (const r of rows) r.button.classList.toggle("pale", r !== next);
+  }
+
+  // The line with its words marked, each looked for after the one before.
+  function marked(text, focus) {
+    const line = el("p", "text");
+    const low = text.toLowerCase();
+    let at = 0;
+    for (const words of focus) {
+      const from = words ? low.indexOf(words.toLowerCase(), at) : -1;
+      if (from < 0) continue;
+      line.append(text.slice(at, from), el("b", "", text.slice(from, from + words.length)));
+      at = from + words.length;
+    }
+    line.append(text.slice(at));
+    return line;
+  }
+
+  function drawTalk(data) {
+    const header = el("header");
+    if (data.caps) header.append(el("p", "caps", data.caps));
+    const title = el("h1", data.word ? "word" : "", data.word || data.title);
+    if (data.word) title.lang = data.lang || "";
+    header.append(title);
+    if (data.line) header.append(el("p", "", data.line));
+    if (data.meaning) header.append(el("p", "meaning", data.meaning));
+    const list = el("ul");
+    const foot = el("div", "foot");
+    const footNote = noteLine();
+    footNote.classList.add("inset");
+    const credits = new Set();
+    for (const phrase of data.phrases) {
+      const item = el("li", "phrase");
+      const words = el("div", "words");
+      const row = { phrase, item, number: list.children.length + 1, note: noteLine(), button: el("button", "play") };
+      rows.push(row);
+      const text = marked(phrase.text, phrase.focus || []);
+      text.lang = phrase.lang || "";
+      if (phrase.covered) {
+        const cover = el("div", "cover");
+        const lid = el("button", "", `Line ${row.number}`);
+        lid.type = "button";
+        lid.setAttribute("aria-label", `Show the words of line ${row.number}`);
+        row.uncover = () => {
+          row.uncover = null;
+          const held = document.activeElement === lid;
+          lid.remove();
+          if (held) row.button.focus();
+          if (!playing || playing.row !== row) face(row, "");
+        };
+        lid.addEventListener("click", () => row.uncover && row.uncover());
+        cover.append(text, lid);
+        words.append(cover);
+      } else words.append(text);
+      if (phrase.where) words.append(el("p", "source", phrase.where));
+      if (phrase.playable || (phrase.video && showsYoutube())) {
+        row.button.type = "button";
+        row.button.classList.toggle("pale", list.children.length > 0);
+        row.button.addEventListener("click", () => press(row));
+        face(row, "");
+        item.append(row.button);
+      }
+      words.append(row.note);
+      if (!phrase.playable && phrase.watch_url) {
+        words.append(linkButton("Watch on YouTube", () => open(phrase.watch_url, row.note)));
+      }
+      if (phrase.credit && !credits.has(phrase.credit)) {
+        credits.add(phrase.credit);
+        foot.append(phrase.credit_url
+          ? linkButton(phrase.credit, () => open(phrase.credit_url, footNote))
+          : el("span", "", phrase.credit));
+      }
+      item.append(words);
+      list.append(item);
+    }
+    card.replaceChildren(header, list, ...(foot.children.length ? [foot, footNote] : []));
+    inView.observe(card);
+  }
+
+  // Things to choose from, three at a time.
+  const CHEVRON = "m9 18 6-6-6-6";
+  function drawPick(data, from = 0) {
+    const list = el("ul");
+    const note = noteLine();
+    note.classList.add("inset");
+    for (const choice of data.rows.slice(from, from + 3)) {
+      const item = el("li");
+      const button = el("button", "choice row");
+      button.type = "button";
+      button.append(el("span", "", choice.label), icon(CHEVRON));
+      button.addEventListener("click", () =>
+        choice.url ? open(choice.url, note) : say(choice.prompt, note));
+      item.append(button);
+      list.append(item);
+    }
+    const nodes = [heading(data.title, data.line), list];
+    if (data.more && data.rows.length > 3) {
+      const foot = el("div", "foot");
+      const next = from + 3 < data.rows.length ? from + 3 : 0;
+      const more = linkButton(data.more, () => {
+        drawPick(data, next);
+        card.querySelector(".foot .link").focus();
+      });
+      more.classList.add("end");
+      foot.append(more);
+      nodes.push(foot);
+    }
+    card.replaceChildren(...nodes, note);
+  }
+
+  function drawSave(data) {
+    const list = el("ul");
+    const picks = data.cards.map((offered) => {
+      const item = el("li");
+      const label = el("label", "keep");
+      const box = el("input");
+      box.type = "checkbox";
+      box.checked = true;
+      const words = el("span");
+      words.append(el("b", "", offered.headword), el("span", "", offered.translation));
+      label.append(box, words);
+      item.append(label);
+      list.append(item);
+      return { box, offered };
+    });
+    const act = el("div", "act");
+    const button = el("button", "save");
+    button.type = "button";
+    const note = noteLine();
+    const many = (n) => `${n} flashcard${n === 1 ? "" : "s"}`;
+    const chosen = () => picks.filter((p) => p.box.checked && !p.done);
+    const count = () => {
+      const n = chosen().length;
+      button.disabled = n === 0;
+      button.textContent = n ? `Save ${many(n)}` : "Save flashcards";
+    };
+    for (const { box } of picks) box.addEventListener("change", count);
+    count();
+    const total = { saved: 0, had: 0 };
+    button.addEventListener("click", async () => {
+      if (button.getAttribute("aria-busy") === "true") return;
+      const wanted = chosen();
+      note.hidden = true;
+      button.setAttribute("aria-busy", "true");
+      for (const { box } of picks) box.disabled = true;
+      try {
+        // The chat may first ask the learner to allow it.
+        const result = await request("tools/call", {
+          name: "save_flashcards",
+          arguments: { cards: wanted.map((p) => p.offered) },
+        }, 120000);
+        const sent = (result && result.structuredContent) || { saved: 0, had: 0 };
+        total.saved += sent.saved;
+        total.had += sent.had;
+        wanted.slice(0, sent.saved + sent.had).forEach((p) => { p.done = true; });
+        if (!result || result.isError) {
+          const said = result && (result.content || []).find((c) => c.type === "text");
+          throw Object.assign(new Error(said ? said.text : ""), { said: Boolean(said) });
+        }
+      } catch (error) {
+        for (const p of picks) p.box.disabled = Boolean(p.done);
+        button.removeAttribute("aria-busy");
+        count();
+        return tell(note, error && error.said ? error.message
+          : "Saving did not work. Click on Save to try again.");
+      }
+      const done = el("p", "saved");
+      done.style.margin = "0";
+      done.setAttribute("role", "status");
+      done.append(icon("M20 6 9 17l-5-5"), total.saved === 0 ? "You already had these"
+        : total.had === 0 ? `${many(total.saved)} saved`
+        : `${many(total.saved)} saved, ${total.had} you already had`);
+      button.replaceWith(done);
+      const names = picks.filter((p) => p.done).map((p) => data.cards.indexOf(p.offered) + 1);
+      request("ui/update-model-context", {
+        content: [{ type: "text", text: `The user has kept flashcard ${names.join(" and ")} of the ${picks.length} offered.` }],
+      }).catch(() => {});
+    });
+    act.append(button, note, linkButton("Back to LingoChunk", () => open(data.app_url, note)));
+    card.replaceChildren(heading(data.title), list, act);
+  }
+
   function drawStart(data) {
     const list = el("ul");
     for (const choice of data.choices) {
@@ -671,6 +909,9 @@
     drawn = same;
     forgetRows();
     if (data.view === "phrases") drawPhrases(data);
+    else if (data.view === "talk") drawTalk(data);
+    else if (data.view === "pick") drawPick(data);
+    else if (data.view === "save") drawSave(data);
     else if (data.view === "start") drawStart(data);
     else {
       card.replaceChildren(heading(data.title || "That did not work",

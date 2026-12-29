@@ -30,7 +30,8 @@ For every learner:
 
 1. **Talk through an episode** (topic `discuss`) - work through a real
    episode conversationally, explaining grammar and vocabulary as they come
-   up, grounded in the user's own data.
+   up, grounded in the user's own data. `start_talk` opens a guided one, about
+   a part of an episode, one expression or one flashcard.
    Example: *"Talk me through yesterday's episode and explain the tricky
    bits."*
 2. **Check words, progress and quiz** (no guide) - the user's vocabulary
