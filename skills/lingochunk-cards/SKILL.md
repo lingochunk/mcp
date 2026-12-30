@@ -88,14 +88,28 @@ Distilled from the failure modes that make AI-generated cards unusable:
 - **Not context-cheatable**: for cloze/grammar, the sentence should not spell
   out the answer elsewhere.
 
+## An expression that came up in conversation
+
+A talk moves on, and the user learns to say things that no line of the
+episode has. Never hang such a card on a line that does not have the
+expression. In this order:
+
+1. A line of this episode has it: a card.v1 card on that line.
+2. A line of another of the user's episodes has it (`search_examples`): a
+   card.v1 card with that episode's `submission_id` and `sentence_position`.
+   Check that the line uses it in the same meaning.
+3. No line has it: `kind=custom`, with `front` = the expression, `back` = its
+   meaning, `note` = the user's own sentence with it, put right, and no
+   `sentence_position`. It has no recording, and that is fine; say so if asked.
+
 ## Don'ts
 
 - Don't paraphrase transcript sentences (see the one rule).
 - Don't batch dozens of cards uninvited - propose, let the user choose, or
   follow their stated scope.
-- Don't use legacy `kind=custom` when a card.v1 kind fits; flat front/back
-  cards render without highlight, audio window, or per-kind chrome.
-- Don't retry a `409 duplicate_card` (legacy kinds) or resend unchanged
+- Don't use `kind=custom` when a line has the expression and a card.v1 kind
+  fits; it renders without highlight, audio window, or per-kind chrome.
+- Don't retry a `409 duplicate_card` (`vocab`, `custom`) or resend unchanged
   bodies to clear `problems` that need different input.
 - Don't add reverse pairs for study kinds - the server ignores it and tells
   you (`direction_ignored`).

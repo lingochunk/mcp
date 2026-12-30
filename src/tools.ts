@@ -1275,11 +1275,17 @@ export function registerTools(
         "plan with card editing (403 not_in_plan). Before composing cards, " +
         "call get_authoring_guide with " +
         "topic='cards' (once per conversation) for per-kind guidance and " +
-        "quality rules. LEGACY kinds still " +
-        "work: kind=vocab adds a word ALREADY in the user's vocabulary by " +
-        "lemma (409 code=ambiguous_lemma: pass submission_id or pos); " +
-        "kind=custom is a flat front/back card (409 code=duplicate_card is " +
-        "expected, not worth retrying). Omit deck_id and the card goes to the " +
+        "quality rules. WHICH LINE: name a line that really has the " +
+        "expression, never just any line. If this episode has none, look " +
+        "with search_examples for one in the user's other episodes and use " +
+        "that submission_id and sentence_position. If no episode has it, " +
+        "which is common once a conversation has moved on, use kind=custom: " +
+        "front = the expression, back = its meaning, note = the user's own " +
+        "sentence with it, put right, and NO sentence_position. That card " +
+        "has no line and no recording (409 code=duplicate_card is expected, " +
+        "not worth retrying). kind=vocab adds a word ALREADY in the user's " +
+        "vocabulary by lemma (409 code=ambiguous_lemma: pass submission_id " +
+        "or pos). Omit deck_id and the card goes to the " +
         "deck for its own submission (immediately visible, reviewable, " +
         "exportable); an explicit deck_id must belong to that submission. " +
         "NOTE: deleting the anchoring episode deletes the card (cascade), and " +
@@ -1312,8 +1318,9 @@ export function registerTools(
           .describe(
             "card.v1 kinds: word/phrase/collocation/idiom/chunk (lexical; " +
               "fwd+rev pair, span audio) and grammar/cloze/contrast/qa/" +
-              "production (study; forward-only, per-kind chrome). Legacy: " +
-              "vocab (existing word by lemma), custom (flat front/back).",
+              "production (study; forward-only, per-kind chrome). Also: " +
+              "vocab (existing word by lemma), custom (front, back and note, " +
+              "for an expression that no episode has).",
           ),
         // --- card.v1 fields ---
         headword: z
@@ -1339,8 +1346,8 @@ export function registerTools(
           .optional()
           .describe(
             "1-based transcript position (see get_transcript). card.v1: the " +
-              "example sentence the card anchors to (REQUIRED). Legacy custom: " +
-              "optional example anchor.",
+              "example sentence the card anchors to (REQUIRED). custom: only a " +
+              "sentence that has the expression; otherwise leave it out.",
           ),
         focus_span: z
           .string()
@@ -1421,26 +1428,27 @@ export function registerTools(
           .string()
           .optional()
           .describe(
-            "The episode the card anchors to (REQUIRED for card.v1 and legacy " +
-              "custom); disambiguates the lemma for legacy vocab.",
+            "The episode the card anchors to (REQUIRED for card.v1 and custom; " +
+              "for custom with no line, the episode of the conversation); " +
+              "disambiguates the lemma for vocab.",
           ),
         front: z
           .string()
           .max(200)
           .optional()
-          .describe("Front/prompt text (legacy kind=custom; max 200 chars)."),
+          .describe("Front/prompt text (kind=custom; max 200 chars)."),
         back: z
           .string()
           .max(500)
           .optional()
-          .describe("Back/answer text (legacy kind=custom; max 500 chars)."),
+          .describe("Back/answer text (kind=custom; max 500 chars)."),
         note: z
           .string()
           .max(300)
           .optional()
           .describe(
-            "One-line 'why', shown on the back note rail (card.v1 and legacy " +
-              "custom; max 300 chars).",
+            "One line shown with the answer (max 300 chars). card.v1: the " +
+              "'why'. custom: the user's own sentence with the expression.",
           ),
       },
     },

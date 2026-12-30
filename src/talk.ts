@@ -116,8 +116,13 @@ const HOW_TO_TALK =
   "whole answer. Correct one thing, once, and let them try again. Praise " +
   "only what is right.\n" +
   "4. Straight after a good sentence of their own, call offer_flashcards " +
-  "with one to three useful expressions from the lines they have heard, " +
-  "leaving out what is already their flashcard. Do not wait for a goodbye.\n" +
+  "with one to three useful expressions, leaving out what is already their " +
+  "flashcard: from the lines they have heard or, once the talk has moved on, " +
+  "from what they have just learnt to say. For one that is in none of those " +
+  "lines, look once with search_examples; if no episode has it, offer it " +
+  "with 'own_sentence' and no line. Do not wait for a goodbye. When they " +
+  "ask to keep something themselves, save it at once with add_card, whatever " +
+  "they last said, and ask for nothing more first.\n" +
   "Then go on for as long as they like. Speak the language they are " +
   "learning as far as their level allows, and explain in their own. Quote " +
   "only lines given here or found with the tools; never invent a recording. " +
@@ -544,8 +549,16 @@ export function registerTalk(
 // --- Keeping flashcards from a talk ----------------------------------------
 
 const KEEP = z.object({
-  submission_id: z.string().min(1).describe("The episode the line is from."),
-  sentence_position: z.number().int().min(1).describe("The line's number."),
+  submission_id: z
+    .string()
+    .min(1)
+    .describe("The episode the line is from; with 'own_sentence', the episode of the talk."),
+  sentence_position: z
+    .number()
+    .int()
+    .min(1)
+    .optional()
+    .describe("The number of a line that has the expression. Never any other line."),
   headword: z
     .string()
     .trim()
@@ -557,20 +570,43 @@ const KEEP = z.object({
     .trim()
     .min(1)
     .max(500)
-    .describe("Its meaning in this line, in the user's own language."),
+    .describe("Its meaning there, in the user's own language."),
   focus_span: z
     .string()
     .trim()
     .min(1)
     .max(150)
-    .describe("The words exactly as they stand in the line."),
+    .optional()
+    .describe("With 'sentence_position': the words exactly as they stand in the line."),
   kind: z
     .enum(["word", "phrase", "collocation", "idiom", "chunk"])
     .describe("What it is."),
+  own_sentence: z
+    .string()
+    .trim()
+    .min(1)
+    .max(300)
+    .optional()
+    .describe(
+      "Only when no line of any episode has the expression: the user's own sentence with " +
+        "it from this talk, put right. The flashcard then has no line and no recording.",
+    ),
 });
 type Keep = z.infer<typeof KEEP>;
 
 const CARDS = z.array(KEEP).min(1).max(3);
+
+/** The line an offered expression names, whole or not at all. */
+const lineOf = (c: Keep): { submission_id: string; position: number } | null =>
+  c.sentence_position && c.focus_span
+    ? { submission_id: c.submission_id, position: c.sentence_position }
+    : null;
+
+/** An expression no episode has: a half-named line goes, too. */
+const withoutLine = ({ sentence_position: _p, focus_span: _f, ...rest }: Keep): Keep => rest;
+
+/** The app's two ways to say that the flashcard is there already. */
+const HAD = new Set(["stale_card", "duplicate_card"]);
 
 /** Why saving failed, for the learner: the card shows it. */
 function savingProblem(err: unknown): string {
@@ -594,32 +630,48 @@ function registerKeeping(
     {
       title: "Offer flashcards",
       description:
-        "Show one to three expressions from the lines the user has just heard, " +
-        "ticked, with one Save button. Use it in a talk, straight after the " +
-        "user has made a good sentence of their own. It saves nothing by " +
-        "itself: the button does. Copy 'focus_span' VERBATIM from the line.",
+        "Show one to three expressions from the talk, ticked, with one Save " +
+        "button. Use it in a talk, straight after the user has made a good " +
+        "sentence of their own. It saves nothing by itself: the button does. " +
+        "WHICH LINE, for each: (1) a line of this episode that has the " +
+        "expression; (2) if there is none, a line of another of their episodes, " +
+        "found with search_examples; (3) if there is none either, " +
+        "'own_sentence' and no line. With a line, copy 'focus_span' VERBATIM " +
+        "from it.",
       inputSchema: { cards: CARDS.describe("The expressions to offer, best first.") },
       _meta: CARD_META,
     },
     async ({ cards }) => {
       try {
-        const lines = await readLines(
-          client,
-          cards.map((c) => ({ submission_id: c.submission_id, position: c.sentence_position })),
-        );
+        const homeless = cards.filter((c) => !lineOf(c) && !c.own_sentence);
+        if (homeless.length > 0) {
+          return errorResult(
+            new Error(
+              `No line and no sentence for: ${homeless.map((c) => sayQuoted(c.headword)).join(", ")}. ` +
+                "Give 'sentence_position' and 'focus_span' of a line that has it, or, when " +
+                "search_examples finds none, 'own_sentence'.",
+            ),
+          );
+        }
+        const named = cards.map(lineOf).filter((l) => l !== null);
+        const lines = named.length > 0 ? await readLines(client, named) : [];
         // As the line has them, letter for letter: the flashcard marks them there.
         const offered = cards.map((c) => {
+          const named = lineOf(c);
+          if (!named) return withoutLine(c);
           const line = lines.find(
-            (l) => l.submission.id === c.submission_id && l.position === c.sentence_position,
+            (l) => l.submission.id === named.submission_id && l.position === named.position,
           );
-          return { ...c, focus_span: line ? wordsIn(line.text, c.focus_span) : null };
+          const { own_sentence: _, ...kept } = c;
+          return { ...kept, focus_span: line ? wordsIn(line.text, c.focus_span!) : null };
         });
         const wrong = cards.filter((_, i) => offered[i]!.focus_span === null);
         if (wrong.length > 0) {
           return errorResult(
             new Error(
-              `Not in the line named: ${wrong.map((c) => sayQuoted(c.focus_span)).join(", ")}. ` +
-                "Copy whole words exactly from that line, and offer them again.",
+              `Not in the line named: ${wrong.map((c) => sayQuoted(c.focus_span!)).join(", ")}. ` +
+                "Copy whole words exactly from a line that has them, or, when search_examples " +
+                "finds none, give 'own_sentence' and no line. Then offer them again.",
             ),
           );
         }
@@ -676,7 +728,7 @@ function registerKeeping(
           else saved++;
         } catch (err) {
           // A flashcard for it is there already, with other words on it.
-          if (err instanceof ApiError && err.code === "stale_card") had++;
+          if (err instanceof ApiError && HAD.has(err.code ?? "")) had++;
           else {
             // The card then sends only the ones that are left.
             return {
@@ -696,12 +748,22 @@ function registerKeeping(
 }
 
 function asCard(card: Keep): object {
+  const line = lineOf(card);
+  if (!line) {
+    return {
+      kind: "custom",
+      submission_id: card.submission_id,
+      front: card.headword,
+      back: card.translation,
+      note: card.own_sentence,
+    };
+  }
   return {
     format: "card.v1",
     submission_id: card.submission_id,
     kind: card.kind,
     headword: card.headword,
     translation: card.translation,
-    example: { sentence_position: card.sentence_position, focus_span: card.focus_span },
+    example: { sentence_position: line.position, focus_span: card.focus_span },
   };
 }

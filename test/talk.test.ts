@@ -392,6 +392,60 @@ describe("keeping flashcards", () => {
     expect(result.structuredContent).toMatchObject({ cards: [{ focus_span: "Gepäck heraufbringen" }] });
   });
 
+  const own = (extra: object = {}) => ({
+    submission_id: EPISODE,
+    headword: "sich auf einen Preis einigen",
+    translation: "to agree on a price",
+    kind: "phrase",
+    own_sentence: "Wir haben uns gestern auf einen Preis geeinigt.",
+    ...extra,
+  });
+
+  it("offers an expression that no episode has with the user's own sentence, and no line", async () => {
+    const result = await call("offer_flashcards", { cards: [own(), card()] });
+    expect(result.isError).toBeFalsy();
+    expect((viewOf(result) as unknown as { cards: object[] }).cards).toEqual([own(), card()]);
+    // With nothing to look up, nothing is asked for.
+    sent.length = 0;
+    // Half a line is no line: it is dropped, not guessed at.
+    const half = await call("offer_flashcards", { cards: [own({ sentence_position: 6 })] });
+    expect((viewOf(half) as unknown as { cards: object[] }).cards).toEqual([own()]);
+    expect(sent).toEqual([]);
+  });
+
+  it("asks for a line or a sentence where there is neither, and says how to find one", async () => {
+    const result = await call("offer_flashcards", { cards: [card(), own({ own_sentence: undefined })] });
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toContain('No line and no sentence for: "sich auf einen Preis einigen".');
+    expect(textOf(result)).toContain("search_examples");
+    // The words named are not in that line: the way out is said there, too.
+    expect(textOf(await call("offer_flashcards", { cards: [card({ focus_span: "Koffer" })] }))).toContain("own_sentence");
+  });
+
+  it("saves it with its meaning and that sentence, and never with a line", async () => {
+    let n = 0;
+    routes["/cards"] = () => (n++ === 0 ? json({ card_id: 1 }, 201) : json({ detail: "x", code: "duplicate_card" }, 409));
+    const result = await call("save_flashcards", { cards: [own(), own()] });
+    expect(result.structuredContent).toEqual({ saved: 1, had: 1 });
+    expect(sent[0]!.body).toEqual({
+      kind: "custom",
+      submission_id: EPISODE,
+      front: "sich auf einen Preis einigen",
+      back: "to agree on a price",
+      note: "Wir haben uns gestern auf einen Preis geeinigt.",
+    });
+  });
+
+  it("tells the chat the three ways, in the talk, on the offer and on add_card", async () => {
+    const said = textOf(await call("start_talk", { flashcard: 1 }));
+    expect(said).toContain("search_examples; if no episode has it, offer it with 'own_sentence' and no line");
+    expect(said).toContain("save it at once with add_card");
+    const { tools } = await (await connect()).listTools();
+    const about = (name: string) => tools.find((t) => t.name === name)!.description!;
+    expect(about("offer_flashcards")).toMatch(/line of this episode.*another of their episodes.*'own_sentence' and no line/);
+    expect(about("add_card")).toMatch(/search_examples.*If no episode has it.*kind=custom.*NO sentence_position/);
+  });
+
   it("saves the ticked ones together, and tells the new from those already there", async () => {
     let n = 0;
     routes["/cards"] = () => json([{ created: true }, { created: false }, { detail: "x", code: "stale_card" }][n]!, n++ === 2 ? 409 : 201);
