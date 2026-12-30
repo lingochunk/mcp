@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { ResourceTemplate, type McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { ApiError, ClipTooLargeError, type LingoChunkClient } from "./client.js";
 import { CARD_HTML } from "./generated/card.js";
@@ -9,12 +9,16 @@ import { GUIDES } from "./generated/guides.js";
 /** The card both play_phrases and whats_possible draw in clients that support
  *  MCP Apps (ChatGPT, Claude, VS Code, ...). A client without that support
  *  ignores the `_meta` below and uses the text of the answer.
- *  A client may keep a card by its address, so a changed card gets a new one. */
+ *  A client may keep a card by its address, so a changed card gets a new one.
+ *  A client may also keep the tools it was first given, and go on asking for
+ *  the address in them: see OLDER_CARDS. */
 export const CARD_URI = `ui://lingochunk/card-${createHash("sha256")
   .update(CARD_HTML)
   .digest("hex")
   .slice(0, 8)}.html`;
 const CARD_MIME = "text/html;profile=mcp-app";
+/** The address of any card, released before or since. */
+const OLDER_CARDS = "ui://lingochunk/card-{version}.html";
 
 /** Points a tool at the card. "openai/outputTemplate" is the older ChatGPT
  *  spelling of the same thing. */
@@ -397,31 +401,41 @@ export function registerPhrasePlayer(
   mediaOrigin: string | null,
   errorResult: ToError,
 ): void {
+  const card = (uri: string) => ({
+    contents: [
+      {
+        uri,
+        mimeType: CARD_MIME,
+        text: CARD_HTML,
+        // Sound arrives as data through get_phrase_audio. The outside
+        // addresses are YouTube's player, in a frame of its own, and the
+        // one place where the episodes' own videos are stored.
+        _meta: {
+          ui: {
+            prefersBorder: false,
+            csp: {
+              frameDomains: [YOUTUBE_PLAYER],
+              ...(mediaOrigin ? { resourceDomains: [mediaOrigin] } : {}),
+            },
+          },
+        },
+      },
+    ],
+  });
   server.registerResource(
     "lingochunk-card",
     CARD_URI,
     { title: "LingoChunk card", mimeType: CARD_MIME },
-    () => ({
-      contents: [
-        {
-          uri: CARD_URI,
-          mimeType: CARD_MIME,
-          text: CARD_HTML,
-          // Sound arrives as data through get_phrase_audio. The outside
-          // addresses are YouTube's player, in a frame of its own, and the
-          // one place where the episodes' own videos are stored.
-          _meta: {
-            ui: {
-              prefersBorder: false,
-              csp: {
-                frameDomains: [YOUTUBE_PLAYER],
-                ...(mediaOrigin ? { resourceDomains: [mediaOrigin] } : {}),
-              },
-            },
-          },
-        },
-      ],
-    }),
+    () => card(CARD_URI),
+  );
+  // ChatGPT keeps the tools it was first given until someone refreshes them,
+  // so it asks for that day's card after a newer server is live. It gets
+  // today's card, the one that fits today's answers.
+  server.registerResource(
+    "lingochunk-card-by-older-address",
+    new ResourceTemplate(OLDER_CARDS, { list: undefined }),
+    { title: "LingoChunk card", mimeType: CARD_MIME },
+    (uri) => card(uri.href),
   );
 
   server.registerTool(
