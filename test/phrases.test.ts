@@ -117,6 +117,17 @@ describe("the card", () => {
     expect(CARD_URI).toBe(`ui://lingochunk/card-${hash}.html`);
   });
 
+  it("answers at the address of an older card, which a client may have kept", async () => {
+    const client = await connect("https://media.example");
+    const today = (await client.readResource({ uri: CARD_URI })).contents[0]!;
+    const uri = "ui://lingochunk/card-ce50bf47.html"; // 0.18.0 and 0.19.0
+    expect((await client.readResource({ uri })).contents).toEqual([{ ...today, uri }]);
+    // Only cards: any other address is still refused, and none is listed twice.
+    await expect(client.readResource({ uri: "ui://lingochunk/other.html" })).rejects.toThrow(/not found/);
+    await expect(client.readResource({ uri: "ui://lingochunk/a/card-1.html" })).rejects.toThrow(/not found/);
+    expect((await client.listResources()).resources.map((r) => r.uri)).toEqual([CARD_URI]);
+  });
+
   it("is named by both tools that draw it, and the sound tool is for the card only", async () => {
     const { tools } = await (await connect()).listTools();
     const meta = (name: string) => tools.find((t) => t.name === name)!._meta as any;
