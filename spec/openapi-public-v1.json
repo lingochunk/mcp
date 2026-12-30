@@ -6313,7 +6313,7 @@
               }
             ],
             "title": "Note",
-            "description": "Optional note (kind=custom)"
+            "description": "Optional note shown with the answer, e.g. a sentence of the learner's own (kind=custom)"
           },
           "sentence_position": {
             "anyOf": [
@@ -6326,7 +6326,7 @@
               }
             ],
             "title": "Sentence Position",
-            "description": "Optional 1-based transcript position (see GET /transcript) to anchor a custom card to a specific sentence, so the exported card shows that sentence and its native audio. Defaults to the submission's first sentence (kind=custom)."
+            "description": "Optional 1-based transcript position (see GET /transcript) of a sentence that has the expression, so the card shows that sentence and plays its native audio. Omit it when none has: the card is then its front, back and note, with no sentence and no audio (kind=custom)."
           }
         },
         "type": "object",
@@ -6334,7 +6334,7 @@
           "kind"
         ],
         "title": "AddCardRequest",
-        "description": "Add a card to the learner's SRS (their system of record for word knowledge).\n\n``kind=vocab`` adds a word the learner already has in their vocabulary,\nresolved by ``lemma`` across their accessible content (pass ``submission_id``\nto disambiguate a lemma that appears in several episodes, or ``pos`` when it\nappears under several parts of speech). ``kind=custom`` adds a freeform\nfront/back card anchored to a submission.\n\nOmit ``deck_id`` to add to the deck for the card's own submission - the same\ndeck the app builds and reviews from - so the card is immediately visible,\nreviewable and exportable. Pass ``deck_id`` (from GET /decks) to target a\nspecific deck; it must be one of yours and must belong to the same\nsubmission the card anchors to."
+        "description": "Add a card to the learner's SRS (their system of record for word knowledge).\n\n``kind=vocab`` adds a word the learner already has in their vocabulary,\nresolved by ``lemma`` across their accessible content (pass ``submission_id``\nto disambiguate a lemma that appears in several episodes, or ``pos`` when it\nappears under several parts of speech). ``kind=custom`` adds a freeform\nfront/back card to a submission's deck, with one of its sentences when\n``sentence_position`` names it and with none otherwise.\n\nOmit ``deck_id`` to add to the deck for the card's own submission - the same\ndeck the app builds and reviews from - so the card is immediately visible,\nreviewable and exportable. Pass ``deck_id`` (from GET /decks) to target a\nspecific deck; it must be one of yours and must belong to the same\nsubmission the card anchors to."
       },
       "AddLanguagesRequestV1": {
         "properties": {
