@@ -28,18 +28,19 @@ export const CARD_META = {
 };
 
 /** What the server tells a client when it connects. ChatGPT and Codex read
- *  the first 512 characters, so the two things a new user needs come first. */
+ *  the first 512 characters, so all of it fits in them. */
 export const SERVER_INSTRUCTIONS =
-  "LingoChunk is the user's own language library: real recordings with " +
-  "transcripts, their words and flashcards. When the user has just connected " +
-  "it, mentions it for the first time or asks what it can do, call " +
-  "whats_possible first: it shows them a menu. Whenever a phrase from their " +
-  "library comes up, call " +
-  "play_phrases, let them listen to the real speaker, then talk about it. " +
-  "Quote their transcripts; never invent a line. " +
-  "Before writing a lesson, cards or notes, call get_authoring_guide.";
+  "LingoChunk is the user's language library: real recordings, transcripts, " +
+  "words and flashcards. To talk about a flashcard, an expression or an " +
+  "episode, also one named only by number, and when the user just mentions " +
+  "LingoChunk, call start_talk first. When they ask what it can do, call " +
+  "whats_possible. Whenever another phrase from their library comes up, call " +
+  "play_phrases to let them hear it. Quote their transcripts; " +
+  "never invent a line. Before writing a lesson, cards or notes, call " +
+  "get_authoring_guide.";
 
 const YOUTUBE_ONLY = "youtube_embed_only";
+const MAX_LINK = 500;
 /** YouTube's own player, the privacy-enhanced one: the only outside address
  *  the card ever shows. */
 const YOUTUBE_PLAYER = "https://www.youtube-nocookie.com";
@@ -59,8 +60,7 @@ interface Credit {
   moment?: { url?: string | null } | null;
 }
 
-interface SearchHit {
-  /** A transcript line comes without its episode's title. */
+export interface SearchHit {
   submission: { id: string; title: string | null };
   position: number;
   text: string;
@@ -78,6 +78,7 @@ interface SearchHit {
 }
 
 interface Slice {
+  title?: string | null;
   learning_language?: string;
   credit?: Credit | null;
   sentences: {
@@ -122,9 +123,16 @@ export function brief(text: string, max = 120): string {
   return line.length > max ? `${line.slice(0, max - 1).trimEnd()}…` : line;
 }
 
-/** Only a web address ever becomes a link. */
+/** Only a web address ever becomes a link, written the way a browser writes
+ *  it: no space or line break in it can start a sentence of its own. */
 function webUrl(url: string | null | undefined): string | null {
-  return url && /^https?:\/\//i.test(url) ? url : null;
+  if (!url || !/^https?:\/\//i.test(url)) return null;
+  try {
+    const { href } = new URL(url);
+    return href.length <= MAX_LINK ? href : null;
+  } catch {
+    return null;
+  }
 }
 
 /** The video a YouTube link points at; null for any other link. */
@@ -148,7 +156,7 @@ function youtubeId(url: string | null): string | null {
 const fromYoutube = (hit: SearchHit): boolean =>
   hit.credit?.playback === YOUTUBE_ONLY || Boolean(hit.source_url);
 
-function toPhrase(hit: SearchHit, origin: string): Phrase {
+export function toPhrase(hit: SearchHit, origin: string): Phrase {
   const youtube = fromYoutube(hit);
   // The air gives way when a line nearly fills the longest clip; the line's
   // own sounds are never cut.
@@ -182,6 +190,18 @@ function toPhrase(hit: SearchHit, origin: string): Phrase {
   };
 }
 
+/** The words as they stand in a line, never a piece of a longer word: "Eis"
+ *  is not in "Preis". Only where a letter beside them would make another word:
+ *  Korean and Arabic join small words on, and Chinese and Japanese have no
+ *  spaces. Null when the line does not hold them. */
+export function wordsIn(line: string, words: string): string | null {
+  const inside = "[\\p{Script=Latin}\\p{Script=Cyrillic}\\p{Script=Greek}\\p{M}]";
+  const exact = words.trim().replace(/[\\^$.*+?()[\]{}|]/g, "\\$&");
+  if (!exact) return null;
+  const alone = `(?<!${inside}(?=${inside}))${exact}(?!(?<=${inside})${inside})`;
+  return new RegExp(alone, "iu").exec(line)?.[0] ?? null;
+}
+
 /** Choose which hits to show: phrases that can play first, then one from each
  *  episode in turn (the API groups its answer by episode, so the first three
  *  would often all be the same speaker). Repeats of a line are dropped. */
@@ -211,11 +231,12 @@ export function pickHits(hits: SearchHit[], limit: number): SearchHit[] {
   return picked;
 }
 
-async function findPhrases(
+export async function findPhrases(
   client: LingoChunkClient,
   find: string,
   language: string | undefined,
   limit: number,
+  { wholeWords = false } = {},
 ): Promise<SearchHit[]> {
   const search = async (by: "lemma" | "q") =>
     (
@@ -226,7 +247,10 @@ async function findPhrases(
   // The curated examples of a dictionary word, then the text itself: words
   // such as "obwohl" are in the transcripts and not in the word list.
   let hits = find.includes(" ") ? [] : await search("lemma");
-  if (hits.length < limit) hits = [...hits, ...(await search("q"))];
+  if (hits.length < limit) {
+    const said = await search("q");
+    hits = [...hits, ...(wholeWords ? said.filter((h) => wordsIn(h.text, find)) : said)];
+  }
   return Promise.all(pickHits(hits, limit).map((hit) => markYoutube(client, hit)));
 }
 
@@ -247,7 +271,7 @@ async function markYoutube(
     : { ...hit, unverified: true };
 }
 
-async function readLines(
+export async function readLines(
   client: LingoChunkClient,
   lines: { submission_id: string; position: number }[],
 ): Promise<SearchHit[]> {
@@ -265,7 +289,7 @@ async function readLines(
       return [
         {
           ...line,
-          submission: { id: submission_id, title: null },
+          submission: { id: submission_id, title: slice.title ?? null },
           lang: line.lang ?? slice.learning_language ?? null,
           credit,
         },
@@ -293,7 +317,7 @@ async function ownVideo(
 
 /** Mark the phrases whose episode has a video. The card fetches the address
  *  itself when it needs it, as it lasts only a short time. */
-async function markFilms(
+export async function markFilms(
   client: LingoChunkClient,
   phrases: Phrase[],
   mediaOrigin: string | null,
@@ -313,33 +337,35 @@ async function markFilms(
   );
 }
 
-/** The answer in words, for the model and for a client that draws no card. */
 /** An assistant that speaks begins its answer while the user is reaching for
  *  Play, and would talk over the recording. Told only that the phrase is
  *  ready, it took playing for its own task and made a phrase up; a promise to
  *  be quiet, said aloud, is what it then keeps. */
-const WHEN_SPEAKING =
+export const whenSpeaking = (more = "and nothing more"): string =>
   "If you are speaking with the user (a voice chat that shows the card), " +
-  "answer with one short " +
-  "sentence and nothing more: the phrase is on their screen, they can press " +
+  `answer with one short sentence ${more}: the phrase is on their screen, ` +
+  "they can press " +
   "Play, and you will be quiet while they listen. Only they can play it: " +
   "never say that you are playing it, and never speak the phrase yourself. " +
   "Then stay silent until they speak to you. If you hear the phrase, that is " +
   "the recording and not the user: do not answer it.";
 
+/** Words other people wrote, for the model. As a JSON string they stay inside
+ *  their quotes and on their line, apart from the guidance around them. */
+export const sayQuoted = (text: string, max = 600): string => JSON.stringify(brief(text, max));
+export const sayCredit = (credit: string): string => sayQuoted(credit, 200);
+
+/** The answer in words, for the model and for a client that draws no card. */
 function phrasesText(phrases: Phrase[]): string {
   const lines = phrases.map((p, i) => {
     const link = p.watch_url ?? p.app_url;
-    // Other people wrote these words. As JSON strings they stay inside their
-    // quotes and on their line, apart from the guidance below them.
-    const said = (text: string) => JSON.stringify(brief(text, 600));
     const source = p.credit
-      ? brief(p.credit, 200) +
+      ? sayCredit(p.credit) +
         (p.credit_url && p.credit_url !== link ? ` ${p.credit_url}` : "")
-      : p.title && said(p.title);
+      : p.title && sayQuoted(p.title);
     return (
-      `${i + 1}. ${said(p.text)}` +
-      (p.translation ? ` = ${said(p.translation)}` : "") +
+      `${i + 1}. ${sayQuoted(p.text)}` +
+      (p.translation ? ` = ${sayQuoted(p.translation)}` : "") +
       ` (${source ? `${source}; ` : ""}submission ${p.submission_id}, ` +
       `sentence ${p.position}) ${link}`
     );
@@ -361,12 +387,63 @@ function phrasesText(phrases: Phrase[]): string {
     lines.join("\n") +
     "\n\nIn ChatGPT, Claude and other clients that draw cards the user now " +
     `sees these phrases ${buttons}. Do not list them again there. ` +
-    (playable ? `${WHEN_SPEAKING} In a written chat, say` : "Say") +
+    (playable ? `${whenSpeaking()} In a written chat, say` : "Say") +
     " one short thing about them" +
     (playable ? " and ask what the user heard" : "") +
     ". In a client without cards, spoken or written, there is nothing to " +
     "press: give each phrase with its link instead."
   );
+}
+
+const clock = (seconds: number): string => {
+  const s = Math.floor(seconds);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const rest = `${pad(Math.floor((s % 3600) / 60))}:${pad(s % 60)}`;
+  return s >= 3600 ? `${Math.floor(s / 3600)}:${rest}` : rest.replace(/^0/, "");
+};
+
+/** A phrase as a talk shows it. */
+export interface TalkPhrase extends Phrase {
+  /** The words the talk is about, as they stand in the line, to mark them. */
+  focus: string[];
+  /** The words stay covered until the line has been played. */
+  covered: boolean;
+  /** The episode, and where in it. */
+  where: string;
+}
+
+/** `cover`: listen before you read. Never on YouTube, whose player does not
+ *  always tell the card that it has played. `named`: with the episode, which a
+ *  card about one part of it has in its heading. */
+export function talkPhrase(
+  phrase: Phrase,
+  focus: string[],
+  { cover, named }: { cover: boolean; named: boolean },
+): TalkPhrase {
+  return {
+    ...phrase,
+    focus,
+    covered: cover && phrase.playable,
+    where: [named && phrase.title ? brief(phrase.title, 80) : null, clock(phrase.start + PAD_BEFORE)]
+      .filter(Boolean)
+      .join(" · "),
+  };
+}
+
+function moreLines(phrases: Phrase[], highlight: string | undefined) {
+  const title =
+    phrases.length === 1
+      ? "One more real line"
+      : phrases.length === 2
+        ? "Two more real lines"
+        : "More real lines";
+  return {
+    view: "talk",
+    title,
+    phrases: phrases.map((p) =>
+      talkPhrase(p, highlight ? [highlight] : [], { cover: true, named: true }),
+    ),
+  };
 }
 
 /** Why a phrase did not play, for the learner: the card shows it under the
@@ -446,7 +523,8 @@ export function registerPhrasePlayer(
         "Show phrases from the user's library with a Play button each, so " +
         "they listen to the REAL speaker (never a made-up voice). Use it " +
         "when the user wants to hear, listen to or practise a word or " +
-        "phrase, and whenever you talk about a line of their episodes. " +
+        "phrase, and whenever you talk about a line of their episodes. Not " +
+        "for a line start_talk has just shown: its card has the Play. " +
         "Give EITHER 'find' (a dictionary word such as 'obwohl', or part " +
         "of a phrase) with 'language', OR 'lines' (exact sentences by " +
         "submission_id and position, from get_transcript or " +
@@ -483,10 +561,26 @@ export function registerPhrasePlayer(
           .max(6)
           .optional()
           .describe("How many phrases 'find' shows; 3 when left out."),
+        listen_first: z
+          .boolean()
+          .optional()
+          .describe(
+            "In a talk: the words of each line stay covered until the user " +
+              "has played it, so they listen before they read.",
+          ),
+        highlight: z
+          .string()
+          .trim()
+          .max(150)
+          .optional()
+          .describe(
+            "With 'listen_first': the word or phrase the talk is about, as it " +
+              "stands in these lines, to mark it.",
+          ),
       },
       _meta: CARD_META,
     },
-    async ({ find, language, lines, limit }) => {
+    async ({ find, language, lines, limit, listen_first, highlight }) => {
       if (!find && !lines) {
         return errorResult(new Error("play_phrases needs 'find' or 'lines'."));
       }
@@ -515,6 +609,12 @@ export function registerPhrasePlayer(
         }
         const phrases = hits.map((hit) => toPhrase(hit, origin));
         await markFilms(client, phrases, mediaOrigin);
+        if (listen_first) {
+          return {
+            content: [{ type: "text", text: phrasesText(phrases) }],
+            structuredContent: moreLines(phrases, highlight),
+          };
+        }
         return {
           content: [{ type: "text", text: phrasesText(phrases) }],
           structuredContent: {
@@ -666,8 +766,8 @@ export function startChoices(items: LibraryItem[] | null, origin: string): Choic
     },
     {
       title: "Talk about an episode",
-      line: latest ?? "The main idea, then the tricky phrases",
-      prompt: `Let's talk about my newest ${language}episode. Start with the main idea, then the tricky phrases, and play them for me.`,
+      line: latest ?? "Listen to a real line, then use it yourself",
+      prompt: `Let's talk about my newest ${language}episode.`,
     },
     {
       title: "Quiz me on my words",

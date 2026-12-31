@@ -21,6 +21,12 @@ the LingoChunk MCP server (see the plugin README) and stop.
 
 ## Workflow
 
+0. **Start with `start_talk`** where the tool is offered. It opens the talk on
+   one flashcard, one expression, or a part of an episode, shows the lines to
+   listen to, and its answer says how the talk goes: listen, say what you
+   caught, use it, keep flashcards. Follow that answer. The steps below are for
+   a talk that wanders through an episode, or for a server without the tool.
+
 1. **Find the episode.** If the user named it, resolve with `list_library`
    (match on title). Confirm which part they want (a sentence range or a time
    window), so you fetch a slice, not a 45-minute transcript.
@@ -60,8 +66,10 @@ the LingoChunk MCP server (see the plugin README) and stop.
 - **Ground, do not invent.** Sentences and timestamps come from `get_transcript`;
   word facts from `lookup_word` / `get_vocabulary`. Do not make up example
   sentences - use `search_examples` for real ones from the user's library.
-- **Do not write anything back.** This is a read-only conversation; there is no
-  tool to record progress, and grades are not written to the user's FSRS state.
+- **Write nothing back unasked.** There is no tool to record progress, and grades
+  are not written to the user's FSRS state. The one thing a talk may keep is a
+  flashcard the user says yes to: `offer_flashcards` shows them with a Save
+  button.
 - **Respect the scope.** Only discuss content the tools return (the user's own
   submissions and followed collections).
 - **Credit the creator.** A line quoted from an episode with a `credit` always

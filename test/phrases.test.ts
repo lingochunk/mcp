@@ -268,7 +268,7 @@ describe("play_phrases", () => {
     routes["/sentences/search"] = () => json({ hits: [hit("y", 2, "Hallo zusammen", credit)] });
     expect(phrasesOf(await call("play_phrases", { find: "hallo zusammen" }))[0]).toMatchObject({
       watch_url: null,
-      credit_url: "https://creator.example",
+      credit_url: "https://creator.example/",
     });
   });
 
@@ -276,8 +276,8 @@ describe("play_phrases", () => {
     const credit = { text: "Voices by Ana (CC BY)", playback: "hosted_media", creator_url: "https://ana.example" };
     routes["/sentences/search"] = () => json({ hits: [hit("h", 1, "Guten Tag", credit)] });
     const result = await call("play_phrases", { find: "guten tag" });
-    expect(phrasesOf(result)[0]).toMatchObject({ playable: true, credit_url: "https://ana.example" });
-    expect(textOf(result)).toContain("Voices by Ana (CC BY) https://ana.example");
+    expect(phrasesOf(result)[0]).toMatchObject({ playable: true, credit_url: "https://ana.example/" });
+    expect(textOf(result)).toContain("\"Voices by Ana (CC BY)\" https://ana.example");
   });
 
   it("fits a long line into one clip, and gives a longer one no Play", async () => {
@@ -448,9 +448,10 @@ describe("get_phrase_audio", () => {
 describe("the overview", () => {
   const choicesOf = (r: CallToolResult) => (r.structuredContent as { choices: Choice[] }).choices;
 
-  it("reaches a client on connecting, with the essentials in the first 512 characters", async () => {
+  it("reaches a client on connecting, all of it in the first 512 characters", async () => {
     expect((await connect()).getInstructions()).toBe(SERVER_INSTRUCTIONS);
-    expect(SERVER_INSTRUCTIONS.slice(0, 512)).toMatch(/whats_possible[\s\S]*play_phrases/);
+    expect(SERVER_INSTRUCTIONS.length).toBeLessThanOrEqual(512);
+    expect(SERVER_INSTRUCTIONS).toMatch(/start_talk[\s\S]*whats_possible[\s\S]*play_phrases[\s\S]*get_authoring_guide/);
   });
 
   it("builds the menu from the user's own library", async () => {

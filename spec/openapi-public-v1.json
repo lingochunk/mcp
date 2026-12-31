@@ -3,7 +3,7 @@
   "info": {
     "title": "LingoChunk Public API",
     "description": "The LingoChunk public API. Read your FSRS-graded vocabulary, look words up, browse your library, pull sliced transcripts and native audio, search your listening history, and cut audio clips.\n\nSee your own study record too: the streak, the daily goal, today's minutes and the lifetime totals.\n\nWrite, too: upload audio recordings (or video files, ingested for their audio track) for processing (optionally publishing them into a collection you own), add vocabulary and custom cards to your decks, export a deck to Anki, and save a generated HTML lesson to your library.\n\nAuthenticate with a personal access token: send it as `Authorization: Bearer lcp_...`. A token is made when you connect an app (the browser extension, or an MCP client that signs in with your account); an admin can also create one in Settings, Connected apps. Each endpoint requires a scope, granted to the token at creation.",
-    "version": "1.11"
+    "version": "1.12"
   },
   "servers": [
     {
@@ -981,7 +981,7 @@
           "public-v1"
         ],
         "summary": "Get Audio Clip",
-        "description": "Return a native-audio snippet of [start, end] as an audio file.\n\nRepeat requests for the same span are served from cache. Rate limited per\ntoken (30/hour) AND per user (60/hour). May return 503 when clip generation\nis temporarily unavailable and the clip is not already cached. The response\nmedia type follows the source audio (audio/mp4, audio/mpeg, audio/webm,\naudio/wav or audio/ogg).\n\n**Requires scope:** `content:read`",
+        "description": "Return a native-audio snippet of [start, end] as an audio file.\n\nRepeat requests for the same span are served from cache. Rate limited per\ntoken (120/hour) AND per user (240/hour). May return 503 when clip generation\nis temporarily unavailable and the clip is not already cached. The response\nmedia type follows the source audio (audio/mp4, audio/mpeg, audio/webm,\naudio/wav or audio/ogg).\n\n**Requires scope:** `content:read`",
         "operationId": "get_audio_clip_api_v1_submissions__submission_id__clip_get",
         "parameters": [
           {
@@ -3150,6 +3150,237 @@
         ]
       }
     },
+    "/api/v1/talk-subject": {
+      "get": {
+        "tags": [
+          "public-v1"
+        ],
+        "summary": "Get Talk Subject",
+        "description": "What a talk is about: one of the learner's flashcards, or one expression\nof an episode they can read.\n\nGive exactly one of ``card`` and ``expression``. The answer holds the word\nor phrase as the learner sees it, its meaning, and the lines it was heard\nin as positions for the transcript and clip endpoints. It is read-only and\nnever touches the card's review schedule.\n\n404 ``not_found`` covers a number that does not exist and one that belongs\nto somebody else alike; 404 ``no_line`` is a flashcard of the learner's own\ntext, which no recording stands behind.\n\n**Requires scope:** `content:read`, `vocab:read`",
+        "operationId": "get_talk_subject_api_v1_talk_subject_get",
+        "parameters": [
+          {
+            "name": "card",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "maximum": 2147483647,
+                  "minimum": 1
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A flashcard's number",
+              "title": "Card"
+            },
+            "description": "A flashcard's number"
+          },
+          {
+            "name": "expression",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 36
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "An expression's id, or at least its first 8 characters",
+              "title": "Expression"
+            },
+            "description": "An expression's id, or at least its first 8 characters"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TalkSubjectV1"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request parameters",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorV1"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found or not accessible",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorV1"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid API token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorV1"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the scope this endpoint requires",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorV1"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limit exceeded. The `Retry-After` response header gives the number of seconds to wait.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorV1"
+                }
+              }
+            }
+          }
+        },
+        "x-required-scopes": [
+          "content:read",
+          "vocab:read"
+        ]
+      }
+    },
+    "/api/v1/submissions/{submission_id}/parts": {
+      "get": {
+        "tags": [
+          "public-v1"
+        ],
+        "summary": "Get Submission Parts",
+        "description": "The episode in parts of a minute or two, in order, covering it from start\nto end. A part has a title when one has been made for it; otherwise its\nfirst words name it. Empty for an episode that is too short to divide or\nhas no usable timing.\n\n**Requires scope:** `content:read`",
+        "operationId": "get_submission_parts_api_v1_submissions__submission_id__parts_get",
+        "parameters": [
+          {
+            "name": "submission_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "The episode's id, or at least its first 8 characters",
+              "title": "Submission Id"
+            },
+            "description": "The episode's id, or at least its first 8 characters"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EpisodePartsV1"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found or not accessible",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorV1"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid API token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorV1"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the scope this endpoint requires",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorV1"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limit exceeded. The `Retry-After` response header gives the number of seconds to wait.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorV1"
+                }
+              }
+            }
+          }
+        },
+        "x-required-scopes": [
+          "content:read"
+        ]
+      }
+    },
     "/api/v1/uploads": {
       "post": {
         "tags": [
@@ -3589,7 +3820,7 @@
           "public-v1"
         ],
         "summary": "Add Languages",
-        "description": "Trigger the internal Groq fan-out for target languages. Returns one\njob id per enqueued language (poll /v1/jobs/{job_id}). Leveled\npseudo-codes of THIS lesson's source (e.g. ``en-a2`` on English audio)\nare served internally via the simplify chain; they are skipped with\nreason ``agent_only_target`` only when the lesson itself is monolingual\n(no cross-language pivot to anchor senses on - use the draft flow\nthere). No email is sent. A language that a job queued earlier is still\nadding is skipped with reason ``in_flight`` (poll that job instead), and\nit counts toward the plan's languages-per-lesson limit like a finished\none.\n\n429 past 10 requests per user per hour that queue at least one language\n(the app's own add-languages panel draws on the same allowance); the\n``Retry-After`` header gives the seconds to wait. A request that queues\nnothing costs no allowance.\n\n409 ``enrichment_incomplete`` for a lesson uploaded with\n``enrichment_mode=agent`` that has not been filled in yet: the fan-out\ncopies the lesson's meanings, so it would produce empty siblings.\n\n**Requires scope:** `translations:write`",
+        "description": "Trigger the internal Groq fan-out for target languages. Returns one\njob id per enqueued language (poll /v1/jobs/{job_id}). Leveled\npseudo-codes of THIS lesson's source (e.g. ``en-a2`` on English audio)\nare served internally via the simplify chain; they are skipped with\nreason ``agent_only_target`` only when the lesson itself is monolingual\n(no cross-language pivot to anchor senses on - use the draft flow\nthere). No email is sent. A language that a job queued earlier is still\nadding is skipped with reason ``in_flight`` (poll that job instead), and\nit counts toward the plan's languages-per-lesson limit like a finished\none. A plan without the study tools is answered 403 ``not_in_plan``: write\nthe language yourself with a draft instead.\n\n429 past 10 requests per user per hour that queue at least one language\n(the app's own add-languages panel draws on the same allowance); the\n``Retry-After`` header gives the seconds to wait. A request that queues\nnothing costs no allowance.\n\n409 ``enrichment_incomplete`` for a lesson uploaded with\n``enrichment_mode=agent`` that has not been filled in yet: the fan-out\ncopies the lesson's meanings, so it would produce empty siblings.\n\n**Requires scope:** `translations:write`",
         "operationId": "add_languages_api_v1_submissions__submission_id__languages_post",
         "parameters": [
           {
@@ -3633,6 +3864,16 @@
               }
             }
           },
+          "403": {
+            "description": "The token lacks the scope this endpoint requires, or the plan does not include it (`not_in_plan`; the key that would open it is in the `X-Plan-Feature` header)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorV1"
+                }
+              }
+            }
+          },
           "404": {
             "description": "Not found or not accessible",
             "content": {
@@ -3655,16 +3896,6 @@
           },
           "401": {
             "description": "Missing or invalid API token",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorV1"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "The token lacks the scope this endpoint requires",
             "content": {
               "application/json": {
                 "schema": {
@@ -6082,7 +6313,7 @@
               }
             ],
             "title": "Note",
-            "description": "Optional note (kind=custom)"
+            "description": "Optional note shown with the answer, e.g. a sentence of the learner's own (kind=custom)"
           },
           "sentence_position": {
             "anyOf": [
@@ -6095,7 +6326,7 @@
               }
             ],
             "title": "Sentence Position",
-            "description": "Optional 1-based transcript position (see GET /transcript) to anchor a custom card to a specific sentence, so the exported card shows that sentence and its native audio. Defaults to the submission's first sentence (kind=custom)."
+            "description": "Optional 1-based transcript position (see GET /transcript) of a sentence that has the expression, so the card shows that sentence and plays its native audio. Omit it when none has: the card is then its front, back and note, with no sentence and no audio (kind=custom)."
           }
         },
         "type": "object",
@@ -6103,7 +6334,7 @@
           "kind"
         ],
         "title": "AddCardRequest",
-        "description": "Add a card to the learner's SRS (their system of record for word knowledge).\n\n``kind=vocab`` adds a word the learner already has in their vocabulary,\nresolved by ``lemma`` across their accessible content (pass ``submission_id``\nto disambiguate a lemma that appears in several episodes, or ``pos`` when it\nappears under several parts of speech). ``kind=custom`` adds a freeform\nfront/back card anchored to a submission.\n\nOmit ``deck_id`` to add to the deck for the card's own submission - the same\ndeck the app builds and reviews from - so the card is immediately visible,\nreviewable and exportable. Pass ``deck_id`` (from GET /decks) to target a\nspecific deck; it must be one of yours and must belong to the same\nsubmission the card anchors to."
+        "description": "Add a card to the learner's SRS (their system of record for word knowledge).\n\n``kind=vocab`` adds a word the learner already has in their vocabulary,\nresolved by ``lemma`` across their accessible content (pass ``submission_id``\nto disambiguate a lemma that appears in several episodes, or ``pos`` when it\nappears under several parts of speech). ``kind=custom`` adds a freeform\nfront/back card to a submission's deck, with one of its sentences when\n``sentence_position`` names it and with none otherwise.\n\nOmit ``deck_id`` to add to the deck for the card's own submission - the same\ndeck the app builds and reviews from - so the card is immediately visible,\nreviewable and exportable. Pass ``deck_id`` (from GET /decks) to target a\nspecific deck; it must be one of yours and must belong to the same\nsubmission the card anchors to."
       },
       "AddLanguagesRequestV1": {
         "properties": {
@@ -7045,7 +7276,7 @@
           "end"
         ],
         "title": "CoachRecording",
-        "description": "A [start, end) window into the TEACHER's own episode.\n\nThe teacher records their tip as an ordinary private episode of their own\n(so it has a transcript and word timings) and the coach note plays a\nwindow of it. It is NOT the lesson's source: the own-source bounds checks\n(``block_audio_slices``) leave it out, and the save routes check instead\nthat ``submission_id`` is an episode the LESSON'S OWNER owns and that the\nwindow lies inside it (``lesson_refs.collect_document_ref_errors``).\nViewers of a published lesson reach its audio only through the collection\nroute that re-checks the live document names it.\n\nThe window is what the lesson PLAYS, not an access boundary: the route\nserves the recording episode's whole audio. So\nthe contract is one teacher recording per tip source: anyone who can open\na lesson that names a recording can hear ALL of that recording, and\ncontent that must stay separate goes in separate recordings."
+        "description": "A [start, end) window into the TEACHER's own episode.\n\nThe teacher records their tip as an ordinary private episode of their own\n(so it has a transcript and word timings) and the coach note plays a\nwindow of it. It is NOT the lesson's source: the own-source bounds checks\n(``block_audio_slices``) leave it out, and the save routes check instead\nthat ``submission_id`` is an episode the LESSON'S OWNER owns and that the\nwindow lies inside it (``lesson_refs.collect_document_ref_errors``).\nViewers of a published lesson reach its audio only through the collection\nroute that re-checks the live document names it.\n\nThe window is what the lesson PLAYS, not an access boundary: the route\nserves the recording episode's whole audio (ruled 17 November 2026). So\nthe contract is one teacher recording per tip source: anyone who can open\na lesson that names a recording can hear ALL of that recording, and\ncontent that must stay separate goes in separate recordings."
       },
       "CollectionListV1": {
         "properties": {
@@ -7540,7 +7771,7 @@
           "start_seconds": {
             "type": "number",
             "title": "Start Seconds",
-            "description": "The line's start in the source (s)"
+            "description": "The line's start in the source (s). For one part of a video that is the video's own time, not the transcript's"
           },
           "label": {
             "type": "string",
@@ -8248,6 +8479,121 @@
         ],
         "title": "EditionRejectedV1",
         "description": "The 422 body (under ``detail``) when a translated edition fails\nreference validation against the sibling submission - every failure at\nonce, dry-run style."
+      },
+      "EpisodePartV1": {
+        "properties": {
+          "number": {
+            "type": "integer",
+            "title": "Number",
+            "description": "1-based, in the episode's order"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title",
+            "description": "What the part is about, in the language being learnt; null when none has been made"
+          },
+          "first_words": {
+            "type": "string",
+            "title": "First Words",
+            "description": "How the part begins: its name without a title"
+          },
+          "from_position": {
+            "type": "integer",
+            "title": "From Position",
+            "description": "First line, 1-based"
+          },
+          "to_position": {
+            "type": "integer",
+            "title": "To Position",
+            "description": "Last line (inclusive)"
+          },
+          "start": {
+            "type": "number",
+            "title": "Start",
+            "description": "Start time (seconds)"
+          },
+          "end": {
+            "type": "number",
+            "title": "End",
+            "description": "End time (seconds)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "number",
+          "first_words",
+          "from_position",
+          "to_position",
+          "start",
+          "end"
+        ],
+        "title": "EpisodePartV1",
+        "description": "One part of an episode: a minute or two of whole lines."
+      },
+      "EpisodePartsV1": {
+        "properties": {
+          "submission_id": {
+            "type": "string",
+            "title": "Submission Id"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title",
+            "description": "The episode's title"
+          },
+          "language": {
+            "type": "string",
+            "title": "Language",
+            "description": "Language being learnt (ISO 639-1)"
+          },
+          "help_language": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Help Language",
+            "description": "The language it is translated into"
+          },
+          "level": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Level",
+            "description": "CEFR level, when known"
+          },
+          "parts": {
+            "items": {
+              "$ref": "#/components/schemas/EpisodePartV1"
+            },
+            "type": "array",
+            "title": "Parts"
+          }
+        },
+        "type": "object",
+        "required": [
+          "submission_id",
+          "title",
+          "language",
+          "parts"
+        ],
+        "title": "EpisodePartsV1",
+        "description": "An episode divided into parts short enough to listen to and talk about."
       },
       "ErrorV1": {
         "properties": {
@@ -12281,7 +12627,7 @@
           "message"
         ],
         "title": "LessonValidationErrorV1",
-        "description": "One validation failure found in a dry run.\n\n``code`` is the stable category. Schema failures carry a ``loc`` (a dotted\npath into the document, e.g. ``blocks.3.lines.0.position``) and the pydantic\n``message``. Reference/gate failures carry the same stable codes the save\nroute raises (``youtube_disabled``, ``unknown_positions``,\n``position_outside_slice``, ``audio_outside_episode``, ``audio_outside_slice``,\n``dialogue_mismatch``, ``order_mismatch``, ``exercise_sentence_reference``,\n``coach_recording_unavailable``, ``coach_recording_outside_episode``,\n``passage_gap_outside_audio``, ``passage_quote_not_found``,\n``passage_gaps_overlap``)\nwith the offending ``positions`` or ``audio_windows`` spelled out in full\n(the human ``message`` truncates long lists; these do not).\n``exercise_sentence_reference`` is field-anchored rather than\nposition-anchored: its ``message`` names the offending dotted paths."
+        "description": "One validation failure found in a dry run.\n\n``code`` is the stable category. Schema failures carry a ``loc`` (a dotted\npath into the document, e.g. ``blocks.3.lines.0.position``) and the pydantic\n``message``. Reference/gate failures carry the same stable codes the save\nroute raises (``youtube_disabled``, ``unknown_positions``,\n``position_outside_slice``, ``audio_outside_episode``, ``audio_outside_slice``,\n``dialogue_mismatch``, ``order_mismatch``, ``exercise_sentence_reference``,\n``options_not_distinct``, ``coach_recording_unavailable``,\n``coach_recording_outside_episode``,\n``passage_gap_outside_audio``, ``passage_quote_not_found``,\n``passage_gaps_overlap``)\nwith the offending ``positions`` or ``audio_windows`` spelled out in full\n(the human ``message`` truncates long lists; these do not).\n``exercise_sentence_reference`` is field-anchored rather than\nposition-anchored: its ``message`` names the offending dotted paths."
       },
       "LessonValidationV1": {
         "properties": {
@@ -12375,6 +12721,30 @@
             ],
             "title": "Duration Seconds",
             "description": "Audio duration in seconds"
+          },
+          "part_start_seconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Part Start Seconds",
+            "description": "Set, with part_end_seconds, when the submission is one part of a longer source: where the part starts in that source, in whole seconds. Null for a whole source. Every other time of the submission counts from the start of the part, so 0 is this moment."
+          },
+          "part_end_seconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Part End Seconds",
+            "description": "Where the part ends in its source, in whole seconds (exclusive); null for a whole source."
           },
           "sentence_count": {
             "anyOf": [
@@ -13750,6 +14120,159 @@
         "title": "SubmissionStatusV1",
         "description": "Processing status of a submission (poll after an upload)."
       },
+      "TalkLineV1": {
+        "properties": {
+          "from_position": {
+            "type": "integer",
+            "title": "From Position",
+            "description": "First line, 1-based"
+          },
+          "to_position": {
+            "type": "integer",
+            "title": "To Position",
+            "description": "Last line (inclusive)"
+          },
+          "focus": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Focus",
+            "description": "The word or phrase as it is said here, in order; several when other words stand between. Empty when nothing marks it"
+          }
+        },
+        "type": "object",
+        "required": [
+          "from_position",
+          "to_position"
+        ],
+        "title": "TalkLineV1",
+        "description": "Lines of the episode that belong together, as transcript positions."
+      },
+      "TalkSubjectV1": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "card",
+              "expression"
+            ],
+            "title": "Kind",
+            "description": "card = one of the learner's flashcards; expression = one expression of an episode"
+          },
+          "submission_id": {
+            "type": "string",
+            "title": "Submission Id",
+            "description": "The episode it comes from"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title",
+            "description": "That episode's title"
+          },
+          "headword": {
+            "type": "string",
+            "title": "Headword",
+            "description": "The word or phrase, as the learner sees it"
+          },
+          "meaning": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Meaning",
+            "description": "Its meaning in the learner's own language"
+          },
+          "lemma": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lemma",
+            "description": "Dictionary form, on a single word's card: pass it as 'lemma' to the sentence search for other real uses"
+          },
+          "pos": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pos",
+            "description": "Part of speech of a word, or the kind of an expression (collocation, idiom, ...)"
+          },
+          "language": {
+            "type": "string",
+            "title": "Language",
+            "description": "Language being learnt (ISO 639-1)"
+          },
+          "help_language": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Help Language",
+            "description": "The language the meaning is written in"
+          },
+          "level": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Level",
+            "description": "CEFR level, when known"
+          },
+          "card_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Card Id",
+            "description": "The flashcard's number; null for an expression"
+          },
+          "lines": {
+            "items": {
+              "$ref": "#/components/schemas/TalkLineV1"
+            },
+            "type": "array",
+            "title": "Lines",
+            "description": "Where it is said in the episode, the card's first example first"
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind",
+          "submission_id",
+          "title",
+          "headword",
+          "language",
+          "lines"
+        ],
+        "title": "TalkSubjectV1",
+        "description": "What a talk is about: one flashcard or one expression, with the lines it\nwas heard in."
+      },
       "TemplateSlotPart": {
         "properties": {
           "kind": {
@@ -13981,6 +14504,18 @@
             "title": "Submission Id",
             "description": "Submission the transcript belongs to"
           },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title",
+            "description": "The episode's title; null without sentences"
+          },
           "transcript_state": {
             "type": "string",
             "enum": [
@@ -14003,6 +14538,30 @@
             "type": "array",
             "title": "Sentences",
             "description": "Sentences within the requested slice, in order"
+          },
+          "part_start_seconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Part Start Seconds",
+            "description": "Set, with part_end_seconds, when the submission is one part of a longer source: where the part starts in that source, in whole seconds. Null for a whole source. Every other time of the transcript counts from the start of the part, so 0 is this moment."
+          },
+          "part_end_seconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Part End Seconds",
+            "description": "Where the part ends in its source, in whole seconds (exclusive); null for a whole source."
           },
           "credit": {
             "anyOf": [

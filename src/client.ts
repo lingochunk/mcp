@@ -777,6 +777,17 @@ export class LingoChunkClient {
     return this.getJson("/sentences/search", params);
   }
 
+  /** What a talk is about: a flashcard ('card') or an 'expression' of an
+   *  episode, by number, as its word, meaning and lines. */
+  getTalkSubject(params: Record<string, QueryValue>): Promise<unknown> {
+    return this.getJson("/talk-subject", params);
+  }
+
+  /** An episode in parts of a minute or two, by its id or the start of it. */
+  getParts(submissionId: string): Promise<unknown> {
+    return this.getJson(`/submissions/${encodeURIComponent(submissionId)}/parts`);
+  }
+
   // --- Write endpoints (phase 3) ------------------------------------------
 
   listDecks(): Promise<unknown> {
